@@ -14,7 +14,7 @@ Dbg_save_file()
 from tp.init_refs import initRefData
 from tp.market.get_price import get_market_price
 
-Debug_Ticker = "CWVX"
+Debug_Ticker = "MXLL"
 # from inteli_scan import InteliScans, InteliScan
 
 from tp.all_history import Historys
@@ -137,14 +137,14 @@ class TradeProcessing(C.BaseObject):
         self.positions.setHistorys(self.historys)
         self.inteli_scans = None #InteliScans()
         self.results = Results()
-        self.bs_ext = ""
+        self.bs_hist = ""
         self.marketPrices = None
         self.pnl = calculate_security_pnl(self.historys)
 
         self.sep = ":"
         self.results.setUnitClass(Result)  # Soecial Class - not reading files but preparing here..
         earning = 'earningAlert' # + "ED as of " + str(Today('%b-%d'))
-        self.header = ["Symbol" , "Action@Price_LastH_Price_Qty" , "Recommend",  "Qty", "PercDiff" ,  "PerGnL",
+        self.header = ["Symbol" , "LastH_Qty_PriceAction@Price" , "Recommend",  "Qty", "PercDiff" ,  "PerGnL",
                        "ActToSell", "VPScore","IdleSecurity",  "Yield",
                          earning,  "Limit Price/Ref Hist Prc" , "lastP"  , "VP_Ind(T|S|M|L)",
                         "Category", "MrkCap", "STRecomm", "STDeltaP"]
@@ -306,13 +306,13 @@ class TradeProcessing(C.BaseObject):
         rounding = 2
         if not bs:
             return 0
-        if (bs.startswith("Buy") or bs.startswith("Adjust Buy")) and self.bs_ext.startswith('B'):
+        if (bs.startswith("Buy") or bs.startswith("Adjust Buy")) and self.bs_hist.startswith('B'):
             delta = -.06
-        elif (bs.startswith("Sell") or bs.startswith("Adjust Sell"))  and self.bs_ext.startswith('S'):
+        elif (bs.startswith("Sell") or bs.startswith("Adjust Sell"))  and self.bs_hist.startswith('S'):
             delta = .05
-        elif (bs.startswith("Buy") or bs.startswith("Adjust Buy")) and self.bs_ext.startswith('S'):
+        elif (bs.startswith("Buy") or bs.startswith("Adjust Buy")) and self.bs_hist.startswith('S'):
             delta = -delta
-        elif (bs.startswith("Sell") or bs.startswith("Adjust Sell"))  and self.bs_ext.startswith('B'):
+        elif (bs.startswith("Sell") or bs.startswith("Adjust Sell"))  and self.bs_hist.startswith('B'):
             delta = delta
         sugP = self.lastP
         suggested_price = 0
@@ -351,27 +351,29 @@ class TradeProcessing(C.BaseObject):
 
             suggested_price = price  #.replace('$',  '')
         suggested_price = round(suggested_price, 2)
+        same_day = ""
         if self.tickerHasHistory():
             hp, bp, sp = self.lastHistPrice, self.lastBuyPrice, self.lastSellPrice
-            bs_ext = self.bs_ext
+            bs_hist = self.bs_hist
             if bp != sp:
+                same_day = "_"
                 if bs.startswith("Buy"):
                     hp = bp
-                    bs_ext = "B"
+                    bs_hist = "B"
                 else:
                     hp = sp
-                    bs_ext = "S"
+                    bs_hist = "S"
             last_hist_qty = str(int(self.getLastHistQuantity()))
-            bs = (bs + "@" +
-                  str(suggested_price).strip() + "_" +
-                  bs_ext  + "_" + last_hist_qty + "_" + str(hp))
+            bsm_1 = bs_hist +  "_" + last_hist_qty + "_" + str(hp).strip()
+            bsm_2 = bs + "@" + str(suggested_price).strip()
             if bs.startswith("Sell"):
                 if isinstance(qty, C.BaseInt):
                     qty = qty.getBase()
-                bs = bs + "_R" + str(int(qty))
+                bsm_1 = bsm_1 + "_R" + str(int(qty))
+            bs = (  bsm_1 + same_day +"_"+ bsm_2)
         else:
-            if self.bs_ext:
-                bs = bs + "_" + self.bs_ext
+            if self.bs_hist:
+                bs = bs + "_" + self.bs_hist
 
         qty = self.str2Numueric(self.total_pos.toInt())
         deltaP = 0
@@ -423,7 +425,7 @@ class TradeProcessing(C.BaseObject):
         self.PerGnL = 0
         self.mcap = None
         self.curr_vant_obj = None
-        self.bs_ext = ""
+        self.bs_hist = ""
         self.total_pos = C.BaseFloat(0)
         self.curr_hist_obj = None
         self.curr_pos_obj = None
@@ -435,6 +437,7 @@ class TradeProcessing(C.BaseObject):
     def initRowLevel(self, tkr_act):
         self.initDefaults()
         self.curr_ticker = tkr_act.getTicker()
+        self.isAnIdleSecurity()
         # self.curr_tkr_obj = tkr_act.tkr
         self.bsh = None
         self.curr_buy_order, self.curr_sell_order = None, None
@@ -697,9 +700,9 @@ class TradeProcessing(C.BaseObject):
         self.deltaP = "NA"
         if not self.hist_summ:
             return
-        self.bs_ext = self.getLastHistAction()
-        if not self.bs_ext:
-            self.bs_ext = ""
+        self.bs_hist = self.getLastHistAction()
+        if not self.bs_hist:
+            self.bs_hist = ""
             return
 
         hp, bp, sp = self.lastP, self.lastBuyPrice, self.lastSellPrice
@@ -718,7 +721,7 @@ class TradeProcessing(C.BaseObject):
             return
         if self.delta > SellTh and self.total_pos.isPositive():
             self.bsh = SELL
-            if self.bs_ext == 'S':
+            if self.bs_hist == 'S':
                 self.bsh = SS
             self.bsh = self.bsh  + self.getApproved2SellSuf()
             return
@@ -729,7 +732,7 @@ class TradeProcessing(C.BaseObject):
 
         if self.delta < - BuyTh:
             self.bsh = BB
-            if self.bs_ext == 'B':
+            if self.bs_hist == 'B':
                 self.bsh = SB
             self.bsh = self.bsh + self.getApproved2BuySuf()
             return
@@ -853,10 +856,10 @@ class TradeProcessing(C.BaseObject):
             if not self.tickerHasHistory() and not self.curr_pos_obj:
                 self.Action("N", "Please investigate ticker - Never Traded this security")
                 continue
-            if self.isAnIdleSecurity() == "True":
-                if self.tickerHasHistory():
-                    self.Action(BS, "Buy/sell")
-                    continue
+            # if self.isAnIdleSecurity() == "True":
+            #     if self.tickerHasHistory():
+            #         self.Action(BS, "v  Buy/sell")
+            #         continue
             oobjs = self.orders.findOpenOrdersForSymbol(self.curr_ticker)
             if not oobjs:
                 self.Action("BO", "Buy")
@@ -943,8 +946,8 @@ class TradeProcessing(C.BaseObject):
             if isinstance(oobj, Order):
                 if not oobj.isOpen():
                     continue
-            if not oobj.isGTC():
-                continue
+            # if not oobj.isGTC():
+            #     continue
             # sym = oobj.Symbol.getBase()
             # print(oobj.buySell)
             buy_sell.append(oobj.buySell)
@@ -955,7 +958,8 @@ class TradeProcessing(C.BaseObject):
                 else:
                     bs = 'Buy'
                 price = round(price, 2)
-                self.Action("PC", "Adjust " + bs + "(" + delata.lstrip() + farFrom + ")", price, oobj.orderQty)
+                msg = "Adjust " + bs + "(" + delata.lstrip() + farFrom + ")"
+                self.Action("PC", msg, price, oobj.orderQty)
         if buy_sell.isBuyOnly():
             self.Action("SO", "Sell")  # same for Buy
         if buy_sell.isSellOnly():

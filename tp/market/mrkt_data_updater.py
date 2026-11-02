@@ -43,6 +43,8 @@ critical_fields = ["currentPrice", "trailingPE", "dividendYield", "quoteType", "
 REQUIRED_FIELDS = [ "quoteType"]
 CLENT_FILEDS = ["trailingPE", "dividendYield", '52low', '52high']
 
+exceptionList = {}
+
 def has_required_market_data(d: dict) -> bool:
     return any(d.get(field) is not None for field in REQUIRED_FIELDS)
 
@@ -91,6 +93,7 @@ def get_market_data(ticker: str) -> dict:
 
     if not all(info.get(field) is not None for field in REQUIRED_FIELDS):
         print(f"Missing critical fields for {ticker}: {info}")
+        exceptionList[ticker] = info
         return None
 
     row["ticker"] = ticker
@@ -106,6 +109,7 @@ def get_market_data(ticker: str) -> dict:
     fifty_range = info.get('fiftyTwoWeekRange')
     if not fifty_range or ' - ' not in fifty_range:
             print(f"Invalid fiftyTwoWeekRange for {ticker}: {fifty_range}")
+            exceptionList[ticker] = "fifty_range Invalid "
             return row
     row['low52'] = float(fifty_range.split(' - ')[0])
     row['high52'] = float(fifty_range.split(' - ')[1])
@@ -118,6 +122,7 @@ def main():
     # print("Starting Market Data Updater at ", dt)
     r = redis.Redis(host="localhost", port=6379, decode_responses=True)
     tkrList = prep_ticker_list()
+
     if DEBUG:
         r.flushall()
         print("Cleared Redis")

@@ -391,7 +391,7 @@ class Historys(BaseTrades):
         return self.getFloatValueForSymbol(sym, 'gain_loss')
 
     def findLatestBestPrices(self, sym):
-        bp, sp = get_trade_refs(self.getDF(), sym)
+        bp, sp, buy_qty, sell_qty = get_trade_refs(self.getDF(), sym)
         # VIA == > [14.57, 17.9]
         # VIAV == > [50.5, 55.15]
         return bp, sp
@@ -436,7 +436,11 @@ def check_recent_history_price(hs, ticker, bs):
 if __name__ == '__main__':
     print(C.hist_file)
     tkr = "VIA"
-    C.hist_file = r"G:\My Drive\vepar\all_history_" + tkr + ".csv"
+    tkr = "CNP"
+    tkr = "BS"
+    tkr = "_" + tkr
+    tkr = ""
+    C.hist_file = r"G:\My Drive\vepar\all_history" + tkr + ".csv"
     print(C.hist_file)
     ht = Historys()
     for tkr in ht.getAllSymbols():

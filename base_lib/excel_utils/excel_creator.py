@@ -320,6 +320,9 @@ if __name__ == "__main__":
     # Example usage
     import pandas as pd
     import common_include as C
+    # A = [1, 2]
+    # a = A.sort()
+
 
     df_summary = pd.DataFrame({"Metric": ["Revenue", "Cost"], "Value": [1200, 800]})
     df_details = pd.DataFrame({"Item": ["A", "B"], "Amount": [50, 200]})
@@ -335,6 +338,7 @@ if __name__ == "__main__":
     def my_custom_formatter(excel, df, sheet_name):
         excel.bs_formatter(df, sheet_name, 'B')
         ryg = {'col_name': 'noOfFlips', 'green': 5, 'red': 2}
+
         excel.custom_RYG_formatter(df, sheet_name, ryg)
         return
 

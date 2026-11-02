@@ -291,6 +291,23 @@ def orderFileTesting():
 # =========================================================
 # REFERENCE + SIGNAL LOGIC
 # =========================================================
+
+def get_last_buy_date_qty_price(d):
+    lastest_data = d
+    lastest_buy_data = d[d["quantity"] > 0]
+    if lastest_buy_data == None or lastest_buy_data.empty:
+        return None, None, None
+    latest_buy_date = lastest_buy_data["trade_date"].max()
+    latest_buy_qty = lastest_buy_data[lastest_buy_data["trade_date"] == latest_buy_date]
+    lastest_buy_date = lastest_buy_date[lastest_buy_date["trade_date"] == latest_date]
+    return latest_data # TBD
+
+def get_last_buy_qty(df, ticker):
+    d = df[df["Symbol"] == ticker].copy()
+    last_data = get_last_trade_date(d)
+    return # TBD last_data["quantity"].sum()   # COMEBACK
+
+
 def get_trade_refs(df, ticker):
     d = df[df["Symbol"] == ticker].copy()
 
@@ -300,31 +317,30 @@ def get_trade_refs(df, ticker):
     latest_date = d["trade_date"].max()
     latest_day = d[d["trade_date"] == latest_date]
 
+    buy_ref = None
+    sell_ref = None
+    sell_qty = None
+    buy_qty = None
     has_buy = (latest_day["quantity"] > 0).any()
     has_sell = (latest_day["quantity"] < 0).any()
 
-    if has_buy and has_sell:
+    if has_buy:
         buy_ref = latest_day[latest_day["quantity"] > 0]["Price"].min()
-        sell_ref = latest_day[latest_day["quantity"] < 0]["Price"].max()
-
-    elif has_buy and not has_sell:
-        buy_ref = latest_day[latest_day["quantity"] > 0]["Price"].min()
-        sell_ref = buy_ref
-
-    elif has_sell and not has_buy:
-        sell_ref = latest_day[latest_day["quantity"] < 0]["Price"].max()
-        buy_ref = sell_ref
-
-    else:
-        buy_ref = None
-        sell_ref = None
-
-    if buy_ref is not None:
+        buy_qty = latest_day[latest_day["Price"] == buy_ref]["quantity"]
         buy_ref = round(buy_ref, 2)
-    if sell_ref is not None:
+    if has_sell:
+        sell_ref = latest_day[latest_day["quantity"] < 0]["Price"].max()
+        sell_qty = latest_day[latest_day["Price"] == sell_ref]["quantity"]
         sell_ref = round(sell_ref, 2)
 
-    return buy_ref, sell_ref
+    if has_buy and not has_sell:
+        sell_ref = buy_ref
+        sell_qty = buy_qty
+    elif has_sell and not has_buy:
+        buy_ref = sell_ref
+        buy_qty = sell_qty
+
+    return buy_ref, sell_ref, buy_qty, sell_qty
 
 def get_signal(cp, buy_ref, sell_ref):
     if sell_ref is not None and cp > sell_ref * 1.10:

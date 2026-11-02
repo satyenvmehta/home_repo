@@ -209,6 +209,13 @@ class ExcelFileBase(ABC):
 
     def bs_formatter(self, df, sheet_name, col_id: str):
         bs_range = self.get_col_range(df, col_id)
+        # Bold entire row when BuySell contains Buy
+        # self.bold_row_if_contains(
+        #     sheet_name,
+        #     col_id=col_id,
+        #     cell_range=bs_range,
+        #     text="Buy"
+        # )
         self.conditional_format(
             sheet_name,
             bs_range,
@@ -270,6 +277,36 @@ class ExcelFileBase(ABC):
                 FillColor.YELLOW
             ))
         return
+
+    def bold_row_if_contains(
+            self,
+            sheet: str,
+            col_id,
+            cell_range: str,
+            text: str
+    ):
+        ws = self.get_sheet(sheet)
+
+        # Cache bold format
+        key = "bold_row"
+        if key not in self._formats:
+            self._formats[key] = self.workbook.add_format({
+                "bold": True
+            })
+
+        # Excel formula checks BuySell column for each row
+        formula = (
+            f'=ISNUMBER(SEARCH("{text}",${col_id}2))'
+        )
+
+        ws.conditional_format(
+            cell_range,
+            {
+                "type": "formula",
+                "criteria": formula,
+                "format": self._formats[key]
+            }
+        )
 
 # =========  Examples  ============
 def apply_formatter(excel, df, sheet_name):
