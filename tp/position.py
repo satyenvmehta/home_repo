@@ -14,6 +14,8 @@ from tp.tp_include import SmallMrkCapValue
 class Position(BaseTrade):
     Symbol: C.BaseTradeSymbol = None
     Last: C.BaseTradePrice = None
+    ExtHrsLast : C.BaseTradePrice = None
+    # %ExtHrsChg: C.BasePercentage = None
     PerChange: C.BasePercentage = None
     PerGnL: C.BasePercentage = None
     Quantity: C.BaseInt = None
@@ -82,8 +84,9 @@ class Positions(BaseTrades):
         # sort_by = lambda x: x.Last
         # self.presetTrades(sort_by=sort_by, reverese=False)
         self.extra_columns = ['Ext Hrs Last', '% Ext Hrs Chg']
+        self.extra_columns = ['% Ext Hrs Chg']
         self.cls = Position
-        self.uniqueCols = ['Symbol',	'Last',	'% Chg',	'Day Range',	'Sector',	'52 Wk Range',	'Volume',]
+        self.uniqueCols = ['Symbol',	'Ext Hrs Last', 'Last',	'% Chg',	'Day Range',	'Sector',	'52 Wk Range',	'Volume',]
 
 
         self.column_map = {
@@ -108,6 +111,7 @@ class Positions(BaseTrades):
             'Ext Hrs Last': 'ExtHrsLast',
             'Ext Hrs Chg': '%ExtHrsChg'
         }
+        # C.pos_file = 'G:/My Drive/vepar/all_positions_ext.csv'
         self.readFile(self.cls, self.uniqueCols, header_lines=3, datafile=C.pos_file)
         self.acctSet = None
         self.getHoldingAccounts()
@@ -115,6 +119,14 @@ class Positions(BaseTrades):
         self.all_symbols = df['Symbol'].unique()
         self.historys = None
         return
+
+    def local_post_processing(self, item):
+        if isinstance(item, Position):
+            if not item.ExtHrsLast:
+                return item
+            if not item.ExtHrsLast.isNaN():
+                item.Last = C.BaseTradePrice(item.ExtHrsLast.getBase())
+        return item
 
     def setHistorys(self, hists):
         if isinstance(hists, Historys):

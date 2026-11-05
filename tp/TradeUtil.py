@@ -53,11 +53,17 @@ class BaseTrades(C.BaseReaderWriter):
         self.init_nones()
         return
 
+    def local_post_processing(self, item):
+        # df = df.dropna(subset=['Symbol'])
+        # df = df.drop_duplicates(subset=['Symbol'], keep='first')
+        return item
+
     def post_read(self):
         for item in self.getBase():
             if not item:
                 continue
             if isinstance(item, self.cls):
+                item = self.local_post_processing(item)
                 # item.setDescDetails()
                 if self.getDebug():
                     print(str(item))

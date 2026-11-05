@@ -213,6 +213,10 @@ class BaseObject:
             if col_name in df.columns:
                 df.drop(col_name, axis=1, inplace=True)
         return
+    def remove_dollarsign(self):
+        if isinstance(self.getBase(), str):
+            self.setBase(self.getBase().replace("$", ""))
+        return
 
     def getClassMembers(self, cls):
         members = {f.name: f.type for f in fields(cls)}
@@ -418,7 +422,8 @@ class BaseInt(BaseObjectItem):
         if not self.valid_number_value():
             self.setBase(0)
             return
-        self.setBase(int(self.getBase()))
+        self.remove_dollarsign()
+        self.setBase(int(float(self.getBase())))
         return
     def __str__(self):
         return "{:7}".format(self.getBase())
