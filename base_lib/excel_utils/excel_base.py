@@ -24,7 +24,19 @@ class FillColor(Enum):
     GREEN  = "CCFFCC"
     RED    = "FFC7CE"
     BLUE   = "ADD8E6"
+    PURPLE = "FF99FF"
+    PINK   = "FFC0CB"
+    WHITE  = "FFFFFF"
+    BLACK  = "000000"
+    GRAY   = "808080"
+    ORANGE = "FFA500"
 
+
+class FileFont(Enum):
+    NORMAL = "normal"
+    BOLD = "bold"
+    ITALIC = "italic"
+    BOLD_ITALIC = "bold_italic"
 
 class ConditionOp(Enum):
     # CONTAINS = None
@@ -36,6 +48,7 @@ class ConditionOp(Enum):
     BETWEEN = "between"
     NOT_CONTAINS = "not_contains"
     CONTAINS = "contains"
+    REGEX = "regex"
     def __str__(self):
         return self.value
     def __repr__(self):
@@ -47,6 +60,7 @@ class Condition:
     op: ConditionOp
     value: Any
     color: FillColor
+    font: FileFont = FileFont.NORMAL
 
 
 # ----------------------------
@@ -69,6 +83,7 @@ class ExcelFileBase(ABC):
 
     workbook: Optional[Any] = None
     sheets: Dict[str, Any] = field(default_factory=dict)
+    _formats: Dict[str, Any] = field(default_factory=dict)
 
     # ---------- shared helpers ----------
     @staticmethod
@@ -207,22 +222,85 @@ class ExcelFileBase(ABC):
             ))
         return
 
+
+    def conditional_format(self, sheet: str, cell_range: str, condition: Condition) -> None:
+        ws = self.get_sheet(sheet)
+        fmt = self._fmt_fill(condition.color, condition.font)
+        if condition.op == ConditionOp.BETWEEN:
+            low, high = condition.value
+            ws.conditional_format(cell_range, {
+                "type": "cell",
+                "criteria": "between",
+                "minimum": low,
+                "maximum": high,
+                "format": fmt
+            })
+        elif condition.op == ConditionOp.REGEX:
+            # Excel 365 with REGEXTEST support
+            first_cell = cell_range.split(":")[0]
+            ws.conditional_format(cell_range, {
+                "type": "formula",
+                "criteria": f'=REGEXTEST({first_cell},"{condition.value}")',
+                "format": fmt
+            })
+        elif condition.op == ConditionOp.CONTAINS:
+            ws.conditional_format(cell_range, {
+                "type": "text",
+                "criteria": "containing",
+                "value": condition.value,
+                "format": fmt
+            })
+        else:
+            ws.conditional_format(cell_range, {
+                "type": "cell",
+                "criteria": condition.op.value,
+                "value": condition.value,
+                "format": fmt
+            })
+        return
     def bs_formatter(self, df, sheet_name, col_id: str):
         bs_range = self.get_col_range(df, col_id)
-        # Bold entire row when BuySell contains Buy
-        # self.bold_row_if_contains(
-        #     sheet_name,
-        #     col_id=col_id,
-        #     cell_range=bs_range,
-        #     text="Buy"
-        # )
+
         self.conditional_format(
             sheet_name,
             bs_range,
             Condition(
                 ConditionOp.CONTAINS,
                 "Ign",
-                FillColor.LIGHT_GRAY)
+                FillColor.LIGHT_GRAY,
+                FileFont.NORMAL
+                )
+        )
+        self.conditional_format(
+            sheet_name,
+            bs_range,
+            Condition(
+                ConditionOp.CONTAINS,
+                "__B",
+                FillColor.PURPLE,
+                    FileFont.BOLD
+            )
+        )
+        self.conditional_format(
+            sheet_name,
+            bs_range,
+            Condition(
+                ConditionOp.CONTAINS,
+                "__S",
+                FillColor.ORANGE,
+            FileFont.NORMAL)
+        )
+        self.conditional_format(
+            sheet_name,
+            bs_range,
+            Condition(
+                # ConditionOp.CONTAINS,
+                ConditionOp.REGEX,
+                r"^B_.*_Buy$",
+                # "B_*_Buy",
+                FillColor.ORANGE
+                ,FileFont.BOLD
+            )
         )
         self.conditional_format(
             sheet_name,
@@ -230,15 +308,31 @@ class ExcelFileBase(ABC):
             Condition(
                 ConditionOp.CONTAINS,
                 "Buy",
-                FillColor.GREEN)
+                FillColor.GREEN
+                # ,FileFont.BOLD
+            )
         )
+        self.conditional_format(
+            sheet_name,
+            bs_range,
+            Condition(
+                # ConditionOp.CONTAINS,
+                ConditionOp.REGEX,
+                r"^B_.*_Buy$",
+                # "B_*_Buy",
+                FillColor.ORANGE
+                ,FileFont.BOLD
+            )
+        )
+
         self.conditional_format(
             sheet_name,
             bs_range,
             Condition(
                 ConditionOp.CONTAINS,
                 "Sell",
-                FillColor.RED)
+                FillColor.RED,
+            FileFont.NORMAL)
         )
         self.conditional_format(
             sheet_name,
@@ -246,7 +340,9 @@ class ExcelFileBase(ABC):
             Condition(
                 ConditionOp.CONTAINS,
                 "Hold",
-                FillColor.YELLOW)
+                FillColor.YELLOW,
+                FileFont.NORMAL
+                )
         )
         return
 
@@ -262,51 +358,52 @@ class ExcelFileBase(ABC):
             sheet_name, range, Condition(
                 ConditionOp.GTE,
                 green,
-                FillColor.GREEN
+                FillColor.GREEN,
+                FileFont.BOLD
             ))
         self.conditional_format(
             sheet_name, range, Condition(
                 ConditionOp.LTE,
                 red,
-                FillColor.RED
+                FillColor.RED,
+                FileFont.NORMAL
             ))
         self.conditional_format(
             sheet_name, range, Condition(
                 ConditionOp.BETWEEN,
                 yellow,
-                FillColor.YELLOW
+                FillColor.YELLOW,
+                FileFont.NORMAL
             ))
         return
 
-    def bold_row_if_contains(
-            self,
-            sheet: str,
-            col_id,
-            cell_range: str,
-            text: str
-    ):
-        ws = self.get_sheet(sheet)
-
-        # Cache bold format
-        key = "bold_row"
+    # ----------------------------
+    # Format helpers
+    # ----------------------------
+    def _fmt_fill(self, color: FillColor, font : FileFont=FileFont.NORMAL):
+        key = f"fill:{color.value}"
         if key not in self._formats:
-            self._formats[key] = self.workbook.add_format({
-                "bold": True
-            })
+            if font is FileFont.NORMAL:
+                self._formats[key] = self.workbook.add_format({"bg_color": f"#{color.value}"})
+                return self._formats[key]
+            font_value = font in (FileFont.BOLD, FileFont.BOLD_ITALIC)
+            if font_value:
+                self._formats[key] = self.workbook.add_format({"bg_color": f"#{color.value}", "bold": True})
+                return self._formats[key]
+            # font_value = font in (FileFont.ITALIC, FileFont.BOLD_ITALIC)
+            # if
 
-        # Excel formula checks BuySell column for each row
-        formula = (
-            f'=ISNUMBER(SEARCH("{text}",${col_id}2))'
-        )
+            # self._formats[key] = self.workbook.add_format({"bg_color": f"#{color.value}", "bold": font_value})
 
-        ws.conditional_format(
-            cell_range,
-            {
-                "type": "formula",
-                "criteria": formula,
-                "format": self._formats[key]
-            }
-        )
+            self._formats[key] = self.workbook.add_format(
+                                                {
+                                                "bg_color": f"#{color.value}",
+                                                # "bold": font_valie,
+                                                # "bold": Condition.font in (FileFont.BOLD, FileFont.BOLD_ITALIC),
+                                                # "italic": Condition.font in (FileFont.ITALIC, FileFont.BOLD_ITALIC)
+                                                }
+                                                )
+        return self._formats[key]
 
 # =========  Examples  ============
 def apply_formatter(excel, df, sheet_name):

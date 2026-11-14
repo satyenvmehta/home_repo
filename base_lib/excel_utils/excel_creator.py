@@ -12,8 +12,7 @@ from typing import Any, Dict, Optional, Tuple
 import pandas as pd
 
 from base_lib.core.base_container_classes import BaseReaderWriter
-from base_lib.excel_utils.excel_base import ExcelFileBase, Condition, ConditionOp, FillColor
-
+from base_lib.excel_utils.excel_base import ExcelFileBase, Condition, ConditionOp, FillColor, FileFont
 
 
 @dataclass
@@ -60,15 +59,6 @@ class ExcelCreator(ExcelFileBase):
         self.common_formatting_for_sheet(name, df)
         return
 
-    # ----------------------------
-    # Format helpers
-    # ----------------------------
-    def _fmt_fill(self, color: FillColor):
-        key = f"fill:{color.value}"
-        if key not in self._formats:
-            self._formats[key] = self.workbook.add_format({"bg_color": f"#{color.value}"})
-        return self._formats[key]
-
     def _fmt_border_thin(self):
         key = "border:thin"
         if key not in self._formats:
@@ -109,34 +99,34 @@ class ExcelCreator(ExcelFileBase):
         rng = f"A{row}:{self.col_letter(last_col)}{row}"
         self.fill_range(sheet, rng, color)
         return
-
-    def conditional_format(self, sheet: str, cell_range: str, condition: Condition) -> None:
-        ws = self.get_sheet(sheet)
-        fmt = self._fmt_fill(condition.color)
-        if condition.op == ConditionOp.BETWEEN:
-            low, high = condition.value
-            ws.conditional_format(cell_range, {
-                "type": "cell",
-                "criteria": "between",
-                "minimum": low,
-                "maximum": high,
-                "format": fmt
-            })
-        elif condition.op == ConditionOp.CONTAINS:
-            ws.conditional_format(cell_range, {
-                "type": "text",
-                "criteria": "containing",
-                "value": condition.value,
-                "format": fmt
-            })
-        else:
-            ws.conditional_format(cell_range, {
-                "type": "cell",
-                "criteria": condition.op.value,
-                "value": condition.value,
-                "format": fmt
-            })
-        return
+    #
+    # def conditional_format(self, sheet: str, cell_range: str, condition: Condition) -> None:
+    #     ws = self.get_sheet(sheet)
+    #     fmt = self._fmt_fill(condition.color)
+    #     if condition.op == ConditionOp.BETWEEN:
+    #         low, high = condition.value
+    #         ws.conditional_format(cell_range, {
+    #             "type": "cell",
+    #             "criteria": "between",
+    #             "minimum": low,
+    #             "maximum": high,
+    #             "format": fmt
+    #         })
+    #     elif condition.op == ConditionOp.CONTAINS:
+    #         ws.conditional_format(cell_range, {
+    #             "type": "text",
+    #             "criteria": "containing",
+    #             "value": condition.value,
+    #             "format": fmt
+    #         })
+    #     else:
+    #         ws.conditional_format(cell_range, {
+    #             "type": "cell",
+    #             "criteria": condition.op.value,
+    #             "value": condition.value,
+    #             "format": fmt
+    #         })
+    #     return
 
     def condition_format_row(self, sheet, df, row_id, condition):
         max_col = df.shape[1]
@@ -326,7 +316,7 @@ if __name__ == "__main__":
 
     df_summary = pd.DataFrame({"Metric": ["Revenue", "Cost"], "Value": [1200, 800]})
     df_details = pd.DataFrame({"Item": ["A", "B"], "Amount": [50, 200]})
-    df_bs = pd.DataFrame({"Ticker": ["AAPL", "MSFT", "ABC"], "Action": ["Buy", "Sell", "Buy_Ign"]})
+    df_bs = pd.DataFrame({"Ticker": ["AAPL", "MSFT", "ABC", "MVLL", "MXLL"], "Action": ["Buy", "Sell", "Buy_Ign", "B_25_Buy", "__S"]})
     df_RYG = pd.DataFrame({"Stock": ["AAPL", "MSFT", "ABC"], "noOfFlips": [1, 3, 5]})
     df_dict = {
         "Summary": df_summary,

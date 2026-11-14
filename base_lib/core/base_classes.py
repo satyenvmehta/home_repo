@@ -486,6 +486,13 @@ class BaseInt(BaseObjectItem):
         cv = BaseObjectItem.get_clean_value(value)
         if cv is None:
             return None
+        if cv == "":
+            return None
+        try:
+            cv = int(float(cv))
+        except ValueError:
+            print("Invalid integer : .." + str(cv) + "..")
+            return None
 
         return cls(_item=int(cv))
 
@@ -693,6 +700,11 @@ class BaseMoney(BaseFloat):
         if cv is None:
             return None
         if cv.startswith("Upd"):
+            return None
+        try:
+            cv = float(cv)
+        except:
+            print("Invalid money : .." + str(cv) + "..")
             return None
 
         return cls(_item=float(cv))
