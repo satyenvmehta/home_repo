@@ -295,10 +295,22 @@ class ExcelFileBase(ABC):
             bs_range,
             Condition(
                 # ConditionOp.CONTAINS,
-                ConditionOp.REGEX,
-                r"^B_.*_Buy$",
-                # "B_*_Buy",
-                FillColor.ORANGE
+                ConditionOp.CONTAINS,
+                # r"^B_.*_Buy$",
+                "BB_",
+                FillColor.GREEN
+                ,FileFont.BOLD
+            )
+        )
+        self.conditional_format(
+            sheet_name,
+            bs_range,
+            Condition(
+                # ConditionOp.CONTAINS,
+                ConditionOp.CONTAINS,
+                # r"^B_.*_Buy$",
+                "B__",
+                FillColor.RED
                 ,FileFont.BOLD
             )
         )
@@ -309,22 +321,8 @@ class ExcelFileBase(ABC):
                 ConditionOp.CONTAINS,
                 "Buy",
                 FillColor.GREEN
-                # ,FileFont.BOLD
             )
         )
-        self.conditional_format(
-            sheet_name,
-            bs_range,
-            Condition(
-                # ConditionOp.CONTAINS,
-                ConditionOp.REGEX,
-                r"^B_.*_Buy$",
-                # "B_*_Buy",
-                FillColor.ORANGE
-                ,FileFont.BOLD
-            )
-        )
-
         self.conditional_format(
             sheet_name,
             bs_range,
@@ -332,7 +330,7 @@ class ExcelFileBase(ABC):
                 ConditionOp.CONTAINS,
                 "Sell",
                 FillColor.RED,
-            FileFont.NORMAL)
+                FileFont.NORMAL)
         )
         self.conditional_format(
             sheet_name,
@@ -381,7 +379,7 @@ class ExcelFileBase(ABC):
     # Format helpers
     # ----------------------------
     def _fmt_fill(self, color: FillColor, font : FileFont=FileFont.NORMAL):
-        key = f"fill:{color.value}"
+        key = f"fill:{color.value}:{str(font)}"
         if key not in self._formats:
             if font is FileFont.NORMAL:
                 self._formats[key] = self.workbook.add_format({"bg_color": f"#{color.value}"})

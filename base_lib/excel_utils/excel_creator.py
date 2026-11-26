@@ -314,13 +314,13 @@ if __name__ == "__main__":
     # a = A.sort()
 
 
-    df_summary = pd.DataFrame({"Metric": ["Revenue", "Cost"], "Value": [1200, 800]})
-    df_details = pd.DataFrame({"Item": ["A", "B"], "Amount": [50, 200]})
-    df_bs = pd.DataFrame({"Ticker": ["AAPL", "MSFT", "ABC", "MVLL", "MXLL"], "Action": ["Buy", "Sell", "Buy_Ign", "B_25_Buy", "__S"]})
+    # df_summary = pd.DataFrame({"Metric": ["Revenue", "Cost"], "Value": [1200, 800]})
+    # df_details = pd.DataFrame({"Item": ["A", "B"], "Amount": [50, 200]})
+    df_bs = pd.DataFrame({"Ticker": ["AAPL", "MSFT", "ABC", "MVLL", "MXLL"], "Action": ["BB_25_10.5@Buy_25", "B__25_25.5@Sell_25", "Buy_Ign", "Buy", "__S"]})
     df_RYG = pd.DataFrame({"Stock": ["AAPL", "MSFT", "ABC"], "noOfFlips": [1, 3, 5]})
     df_dict = {
-        "Summary": df_summary,
-        "Details": df_details,
+        # "Summary": df_summary,
+        # "Details": df_details,
         "BS": df_bs
         ,"RYG":df_RYG
     }

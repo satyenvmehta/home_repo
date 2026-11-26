@@ -49,7 +49,10 @@ class BaseBuySell(BaseObjectItem):
             tmp = tmp.replace("YOU ", "")   # This is to replace "You Bought/You Sold " to B/S
         tmp1 = tmp[0]
         if tmp1 not in {BUY, SELL, 'E', 'D', 'I', 'R'}:
-            raise Exception("Error to set up BaseBuySell")
+            error = "Incorrect BS Type " + tmp1
+            print(error)
+            return
+            # raise Exception("Error to set up BaseBuySell")
         self.setBase(tmp1)
         return
     def isBS(self, bs):

@@ -59,7 +59,13 @@ class Order(BaseTrade):
         if self.Symbol.isSTRADDLE():
             self.orderQty = 0
             return
-        self.orderQty = C.BaseInt(d_parts[1])
+        qty = d_parts[1]
+        try:
+            self.orderQty = C.BaseInt(qty)
+        except:
+            print("Incorrect value for Qty" + str(qty))
+            return
+
         # print(str(self))
         return
 

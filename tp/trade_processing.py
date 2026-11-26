@@ -364,6 +364,12 @@ class TradeProcessing(C.BaseObject):
                     hp = sp
                     bs_hist = "S"
             last_hist_qty = str(int(self.getLastHistQuantity()))
+            if bs_hist == "B":
+                if bs.find("Buy")> -1:
+                    suf = "B"
+                else:
+                    suf = "_"
+                bs_hist = bs_hist + suf  # This is to support Excel Bold behavior
             bsm_1 = bs_hist +  "_" + last_hist_qty + "_" + str(hp).strip()
             bsm_2 = bs + "@" + str(suggested_price).strip()
             if bs.startswith("Sell"):
