@@ -149,6 +149,8 @@ def to_float(v):
         return None
     return float(v)
 
+'''
+
 @dataclass
 class MarketDataForTickerRedis(BaseObject):
     ticker: str
@@ -165,7 +167,7 @@ class MarketDataForTickerRedis(BaseObject):
             pe=to_float(d["trailingPE"]),
             yield_pct=to_float(d["dividendYield"]),
         )
-
+'''
 @dataclass
 class MarketDataForTickerRedis(BaseObject):
     ticker: str | None = None

@@ -214,6 +214,13 @@ class BaseTradeSymbol(BaseObjectItem):
             return None
         return cls(_item=str(value).strip().upper())
 
+    def isPennyStock(self):
+        if self.price is None:
+            return False
+        return self.price.isPennyStock()
+        pass
+
+
 @dataclass
 class BaseTradePrice(BaseMoney):
     def __post_init__(self):

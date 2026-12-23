@@ -8,10 +8,6 @@ import common_include as C
 from tp.TradeUtil import BaseTrade, BaseTrades
 from tp.lib.tp_classes import  BaseCustomStatus, BaseBuySell
 
-# import numpy as np
-
-from typing import Any, get_type_hints
-import pandas as pd
 header_lines=3
 
 #  Adjust Buy Price  or Adjust Sell Price  Parameters
@@ -93,6 +89,12 @@ class Order(BaseTrade):
         else:
             return False
 
+OldOrders = {'UC': ['Symbol',	'Last',	'Trade Description',	'Status',],
+             'CMap' :  {
+            'Trade Description': 'Description',
+            'Order Number': 'OrderNum',
+                }
+             }
 @C.dataclass
 class Orders(BaseTrades):
     def __post_init__(self):

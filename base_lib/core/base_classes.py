@@ -719,7 +719,7 @@ class BasePrice(BaseFloat):
         self.setBase(round(self.getBase(), 2))
         return
 
-    def isPennyStock(self, penny=3.0):
+    def isPennyStock(self, penny=1.0):
         return self.getBase() < penny
         # return self < BasePrice(3.0)
     def __mul__(self, other):
@@ -727,6 +727,7 @@ class BasePrice(BaseFloat):
             other = other.getBase()
         return BasePrice(self.getBase() * other)
 
+import pandas_market_calendars as mcal
 
 @dataclass
 class BaseDate(BaseObjectItem):
@@ -802,6 +803,9 @@ class BaseDate(BaseObjectItem):
             other = BaseDate(other)
         # Compare the instance date with the parsed date
         return self.getBase() > other.getBase()
+
+    def isToday(self):
+        return self.getBase().date() == Today()
 
 
 import logging

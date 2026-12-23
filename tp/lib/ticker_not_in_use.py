@@ -1,4 +1,6 @@
 import common_include as C
+from tp.tp_include import PennyThreshold
+
 
 @C.dataclass
 class Ticker:
@@ -15,7 +17,7 @@ class Ticker:
     def isPennyStock(self):
         if self.price is None:
             return False
-        return self.price.isPennyStock()
+        return self.price.isPennyStock(PennyThreshold)
 
     def isZeroPrice(self):
         if self.price is None:

@@ -30,6 +30,8 @@ class History(BaseTrade):
         return self.Price.getBase()
     def getQuantity(self):
         return self.Quantity.getBase()
+    def isDateToday(self):
+        return self.Date.isToday()
 
     def __str__(self):
         ps = str(self.Symbol) + "|" + str(self.Price)  + "|"+ str(self.Quantity)  + "|" + str(self.Description)
@@ -58,6 +60,9 @@ class History(BaseTrade):
             if self.isSell():
                 return self
         return None
+    def ifTradedToday(self, bs=None):
+        return self.isDateToday()
+
 
 from tp.account import AccountManager
 

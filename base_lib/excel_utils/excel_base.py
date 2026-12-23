@@ -287,7 +287,7 @@ class ExcelFileBase(ABC):
             Condition(
                 ConditionOp.CONTAINS,
                 "__S",
-                FillColor.ORANGE,
+                FillColor.PURPLE,
             FileFont.NORMAL)
         )
         self.conditional_format(

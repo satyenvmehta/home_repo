@@ -20,7 +20,7 @@ class MarketPrice(C.BaseObject):
 
     def getPrice(self, ticker):
         tickerInfo = self.getTickerDetails(ticker)
-        from tp.lib.ticker import Ticker
+        from tp.lib.ticker_not_in_use import Ticker
         if isinstance(tickerInfo, Ticker):
             lastP = tickerInfo.getPrice()
             return lastP

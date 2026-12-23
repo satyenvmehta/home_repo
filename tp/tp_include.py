@@ -18,6 +18,7 @@ ShortTermGnLPercentageBuy = 4 # 5% Gain or Loss
 ShortTermGnLPercentageSell = 4 # 5% Gain or Loss
 STLPerc = 2.5 # 2.5% Loss/gain
 OrderExistSign = "+"
+PennyThreshold = 1.0
 
 GnLPercentageBuy = ShortTermGnLPercentageBuy
 GnLPercentageSell = ShortTermGnLPercentageSell

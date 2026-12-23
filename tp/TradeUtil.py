@@ -4,6 +4,8 @@ import common_include as C
 import pandas as pd
 import numpy as np
 
+from tp.tp_include import PennyThreshold
+
 
 # ============================================================
 # Common missing-value helper
@@ -39,7 +41,7 @@ class BaseTrade(C.BaseObject):
         return res
 
     def isPennyStock(self):
-        return self.Last.getBase() < 2.0
+        return self.Last.getBase() < PennyThreshold
 
 
 @C.dataclass  #
