@@ -20,10 +20,11 @@ from base_lib.core.base_classes import *
 
 @dataclass
 class BaseContainer(BaseObject):
+    """Common interface for collection wrappers. Subclasses select their backing storage."""
+
     def __post_init__(self):
+        super().__post_init__()
         self.setBase([])
-        # self.item = list()
-        return
     def __iter__(self):
         return iter(self._item)
 
@@ -32,23 +33,21 @@ class BaseContainer(BaseObject):
         pass
 
     def remove(self, item):
-        my_list = self.getBase()
-        value_to_remove = item
-        for i in range(len(my_list) - 1, -1, -1):
-            if my_list[i] == value_to_remove:
-                del my_list[i]
-        # self.print()
-        return
+        """Remove all matching entries, preserving the existing list instance."""
+        values = self.getBase()
+        for i in range(len(values) - 1, -1, -1):
+            if values[i] == item:
+                del values[i]
 
     def print(self, id=None):
-        if not id:
+        if id is None:
             pprint(self.getBase())
         else:
-            if isinstance(self.getBase()[id], BaseObject):
-                self.getBase()[id].print()
+            value = self.getBase()[id]
+            if isinstance(value, BaseObject):
+                value.print()
             else:
-                print(self.getBase()[id])
-        return
+                print(value)
 
     def _exists(self, obj):
         if obj in self.getBase():
@@ -65,59 +64,52 @@ class BaseContainer(BaseObject):
         return self.size() == 0
 
     def sort(self, data=None, key=None, reverse=False):
-        if not data:
-            if isinstance(self, BaseContainer):
-                data = self.getBase()  # In case sended is BaseContainer
-                if not data:
-                    return None
-        sdata = sorted(data, key=key, reverse=reverse)
-        return sdata
+        """Return sorted values without mutating the collection."""
+        if data is None:
+            data = self.getBase()
+            if len(data) == 0:
+                return None  # Preserve the legacy empty-container return value.
+        return sorted(data, key=key, reverse=reverse)
 
     def getFirst(self):
         item = self.getBase()[0]
         return item
 
     def saveToCSV(self, fileName=None, header=None):
+        """Export to CSV; prepare and validate the data before replacing a file."""
         if not fileName:
             fileName = "data.csv"
-        if os.path.exists(fileName):
-            os.remove(fileName)
-            print("File " + fileName + " deleted")
-
-
-        # return
         df = self.export_class_data_to_df()
-        if header:
-            if isinstance(header, list):
-                df.columns = header
+        if isinstance(header, list) and header:
+            df.columns = header
+        # Do not delete the old file before the data has been prepared.
         df.to_csv(fileName, index=False)
-        print("Data saved to " + fileName)
-
-        return
+        print("Data saved to " + str(fileName))
 
     def export_class_data_to_df(self):
-        df = DataFrame()
+        """Combine items once; preserve subclass-specific export behavior."""
+        frames = []
         for item in self.getBase():
             if isinstance(item, BaseObject):
-                df = pd.concat([df, item.export_class_data_to_df()], ignore_index=True)
+                frames.append(item.export_class_data_to_df())
             else:
-                df = pd.concat([df, pd.DataFrame([item])])
-
-                # df = pd.concat([df, item.export_class_data_to_df()], ignore_index=True)
-        return df
+                frames.append(pd.DataFrame([item]))
+        # A single concat avoids rebuilding a growing DataFrame for every row.
+        return pd.concat(frames, ignore_index=True) if frames else DataFrame()
 
 
 @dataclass
 class BaseList(BaseContainer):
+    """List of BaseObject values; ordinary values retain the legacy BaseString wrapping."""
+
     def __post_init__(self):
-        self.setBase([])
-        return
+        super().__post_init__()
 
     def append(self, obj):
+        """Keep objects as-is; wrap ordinary values using the existing convention."""
         if not isinstance(obj, BaseObject):
             obj = BaseString(obj)
         self.getBase().append(obj)
-        return
 
     def print(self):
         print(self.getBase())
@@ -125,22 +117,19 @@ class BaseList(BaseContainer):
 
 @dataclass
 class BaseDict(BaseContainer):
+    """Dictionary wrapper; scalar wrapper keys are stored as their underlying values."""
+
     def __post_init__(self):
-        self.setBase(dict())
-        return
+        super().__post_init__()
+        self.setBase({})
 
     def setKeyValue(self, k, v):
         base = self.getBase()
         if isinstance(base, dict):
-            base[k] = v
-        return
+            base[self._normalize_key(k)] = v
 
     def append(self, key, value):
-        if key is BaseObject:
-            key = key.getBase()
         self.setKeyValue(key, value)
-        # print(key + " " + value)
-        return
 
     def items(self):
         return self.getBase().items()
@@ -171,68 +160,98 @@ class BaseDict(BaseContainer):
 
     def getValue(self, key, printErr=False):
         try:
-            val = self.getBase()[key]
-            return val
+            return self.getBase()[self._normalize_key(key)]
         except KeyError:
             if printErr:
-              print("Key " + key + " not found")
+                print("Key " + str(key) + " not found")
             return None
+
+    @staticmethod
+    def _normalize_key(key):
+        """Use primitive values so scalar wrappers need not be hashable."""
+        return key.getBase() if isinstance(key, BaseObjectItem) else key
+
+    def _exists(self, obj):
+        return self._normalize_key(obj) in self.getBase()
+
+    def remove(self, item):
+        """Remove a key if it exists."""
+        self.getBase().pop(self._normalize_key(item), None)
 
 
 @dataclass
 class BaseSet(BaseContainer):
+    """Unique string keys with a separate count of duplicate insertions."""
+
     def __post_init__(self):
+        super().__post_init__()
         self.setBase(set())
         self.counter = BaseDict()
-        return
 
     def getCounts(self, obj):
-        return self.counter.getValue(obj)
+        """Return duplicate insertions, not total occurrences (first insertion = 0)."""
+        return self.counter.getValue(str(obj))
 
     def append(self, obj):
-        if not isinstance(obj, str):
-            obj = str(obj)
+        obj = str(obj)
         if super()._exists(obj):
-            self.counter.append(obj, self.counter.getValue(obj)+1)
-            # self.counter[obj] = self.counter[obj] + 1
-            return False  # did not append
+            count = self.counter.getValue(obj)
+            self.counter.append(obj, (count if count is not None else 0) + 1)
+            return False
         self.getBase().add(obj)
-        self.counter.append(obj, 0)    # self.counter[obj] = 0  Initially
-        return True  # did append
-
-    def has(self, listVal):
-        for item in listVal:
-            if item not in self.getBase():
-                return False
+        self.counter.append(obj, 0)
         return True
 
+    def has(self, listVal):
+        """Check all requested members; a string is treated as one key."""
+        if isinstance(listVal, str):
+            listVal = [listVal]
+        return all(str(item) in self.getBase() for item in listVal)
+
     def hasOnly(self, val):
-        return (len(self.getBase()) == 1) and val in self.getBase()
+        return len(self.getBase()) == 1 and str(val) in self.getBase()
 
     def print(self, id=None):
-        if not id:
+        if id is None:
             pprint(self.getBase())
             print("Details:")
             self.counter.print()
-        else:
-            if isinstance(self.getBase()[id], BaseObject):
-                self.getBase()[id].print()
-            else:
-                print(self.getBase()[id])
-        return
+        elif str(id) in self.getBase():
+            print(str(id))
+
+    def remove(self, item):
+        key = str(item)
+        self.getBase().discard(key)
+        self.counter.remove(key)
+
+    def _exists(self, obj):
+        return str(obj) in self.getBase()
+
+    def getFirst(self):
+        """Return an arbitrary member; sets have no insertion ordering guarantee."""
+        if not self.getBase():
+            raise IndexError("BaseSet is empty")
+        return next(iter(self.getBase()))
 
 @dataclass
 class BaseTuple(BaseContainer):
+    """Tuple-backed container; updates create a new tuple without changing the old one."""
+
     def __post_init__(self):
+        super().__post_init__()
         self.setBase(tuple())
-        return
 
     def append(self, obj):
-        self.getBase().append(obj)
-        return
+        # Tuples are immutable: replace the backing tuple rather than mutate it.
+        self.setBase(self.getBase() + (obj,))
+
+    def remove(self, item):
+        self.setBase(tuple(value for value in self.getBase() if value != item))
 
 @dataclass
 class BuySellSet(BaseSet):
+    """Specialized set for tracking buy/sell presence and duplicate entries."""
+
     def _multiEntries(self, obj):
         if not self.has(obj):
             return False
@@ -255,9 +274,11 @@ class BuySellSet(BaseSet):
 
 @dataclass
 class BaseDF(BaseContainer):
+    """DataFrame-backed container that also supports the legacy list of typed records."""
+
     def __post_init__(self):
+        super().__post_init__()
         self.setBase(DataFrame())
-        return
 
     def read(self):
         pass
@@ -281,6 +302,37 @@ class BaseDF(BaseContainer):
                 print("Invalid class item in list: " + str(type(item)))
         return results
 
+    def export_class_data_to_df(self):
+        """Return a copy for a DataFrame, or export a list of records."""
+        if isinstance(self.getBase(), DataFrame):
+            return self.getBase().copy()
+        return super().export_class_data_to_df()
+
+    def getFirst(self):
+        if isinstance(self.getBase(), DataFrame):
+            return self.getBase().iloc[0]
+        return super().getFirst()
+
+    def append(self, obj):
+        """Append rows to a DataFrame, or preserve the legacy list-backed append."""
+        if not isinstance(self.getBase(), DataFrame):
+            return super().append(obj)
+        if isinstance(obj, DataFrame):
+            rows = obj
+        elif isinstance(obj, BaseObject):
+            rows = obj.export_class_data_to_df()
+        elif isinstance(obj, dict):
+            rows = DataFrame([obj])
+        else:
+            raise TypeError("BaseDF.append expects a DataFrame, dict, or BaseObject")
+        self.setBase(pd.concat([self.getBase(), rows], ignore_index=True))
+
+    def remove(self, item):
+        """List-backed removal only; DataFrame row deletion needs an explicit index."""
+        if isinstance(self.getBase(), DataFrame):
+            raise TypeError("Use DataFrame.drop with an explicit row index")
+        return super().remove(item)
+
 def copy_file(fromf, to):
     import shutil
     try:
@@ -292,45 +344,48 @@ def copy_file(fromf, to):
 # from common_include import create_rows_to_class_list
 @dataclass
 class BaseFileObject(BaseObject):
+    """Read CSV files, keep a dated backup, and optionally convert rows to objects."""
+
     def __post_init__(self):
+        super().__post_init__()
         self.column_map = None
-        return
 
     def deleteLastLine(self):
-        with open(self.item, "r+") as f:
-            current_position = previous_position = f.tell()
-            while f.readline():
-                previous_position = current_position
-                current_position = f.tell()
-            f.truncate(previous_position)
-        return
+        """Remove the final line of the configured file, only when explicitly called."""
+        with open(self.getBase(), "r+") as f:
+            previous_position = f.tell()
+            while True:
+                position = f.tell()
+                if not f.readline():
+                    break
+                previous_position = position
+            f.seek(previous_position)
+            f.truncate()
 
     def getOutFileName(self):
-        outdir = os.path.dirname(self.getBase()) + "\\Backup\\"
-        fname = os.path.basename(self.getBase()) + "." + getTodayYYYYMMDD() + ".csv"
-        outfile = outdir + fname
-        return outfile
+        infile = os.fspath(self.getBase())
+        filename = os.path.basename(infile) + "." + getTodayYYYYMMDD() + ".csv"
+        return os.path.join(os.path.dirname(infile), "Backup", filename)
 
     def read(self, index_col=None, skip=0, cls=None, skipfooter=1, extra_cols=None):
-        # if remove_trailer:
-        #     self.deleteLastLine()
+        """Back up the source, parse CSV, then optionally map rows to a dataclass."""
         infile = self.getBase()
         outfile = self.getOutFileName()
-        with (open(outfile, 'w') as fout, open(infile) as fin):
-            fout.write(fin.read())
-        # self.df  = pd.read_csv(self.getBase(), index_col=index_col, skiprows=skip, skipfooter=skipfooter, engine='python')
-        self.df = pd.read_csv(self.getBase(),  skiprows=skip, skipfooter=skipfooter, engine='python')
-        self.df_list = None
+        # Create the backup directory automatically; failure must stop the read.
+        import shutil
+        os.makedirs(os.path.dirname(outfile), exist_ok=True)
+        shutil.copyfile(infile, outfile)
+        self.df = pd.read_csv(infile, skiprows=skip, skipfooter=skipfooter, engine="python")
         if cls:
             self.remove_extra_columns(self.df, extra_cols=extra_cols)
             if self.column_map:
                 self.df = self.df.rename(columns=self.column_map)
+            # Convert before setting the index so the selected field remains available.
             self.df_list = self.df_to_class_list(self.df, cls)
-            # self.df_list = self.create_rows_to_class_list(cls, self.df.values.tolist())
         else:
             self.df_list = self.df
-        if index_col:
-            self.df.set_index(keys=index_col)
+        if index_col is not None and index_col is not False:
+            self.df.set_index(keys=index_col, inplace=True)
         return self.df_list
 
     def crete_row_values_to_class(self, cls, row):
@@ -361,6 +416,8 @@ class BaseFileObject(BaseObject):
 
 @dataclass
 class BaseReaderWriter(BaseDF):
+    """Read, inspect and export typed records or a DataFrame."""
+
     def init_nones(self):
         self.fo = None
         self.df_list = None
@@ -370,31 +427,29 @@ class BaseReaderWriter(BaseDF):
         self.column_map = None
         return
     def __post_init__(self):
-        super(BaseReaderWriter, self).__post_init__()
+        super().__post_init__()
         self.cls = None
         self.uniqueCols = None
         self.uniqueRows = None
-
-        self.fo = None
-        self.df_list = None
-        self.extra_columns = None
-        self.export_df = pd.DataFrame()
-        # self.updateDFDescriptionToBS()
-        return
+        self.colFormats = None
+        self.init_nones()
     def setDataFrame(self, df):
         self.df_list = df
         return
 
     def getDF(self):
-        if self.df_list:
+        """Return explicitly assigned data first, otherwise the file's DataFrame."""
+        # A pandas DataFrame cannot be tested with a simple truth-value check.
+        if self.df_list is not None:
             return self.df_list
-        if self.fo:
+        if self.fo is not None:
             return self.fo.df
         return None
 
 
     def read(self, header_lines, file2read, skipfooter=1):
-        print("Reading " + self.cls.__name__ + " from " + file2read)
+        class_name = self.cls.__name__ if self.cls is not None else "DataFrame"
+        print("Reading " + class_name + " from " + str(file2read))
         self.df_list = None
         self.header_lines = header_lines
         self.skipfooter = skipfooter
@@ -402,8 +457,11 @@ class BaseReaderWriter(BaseDF):
         self.fo.setBase(file2read)
         if self.column_map:
             self.fo.column_map = self.column_map
-        results = self.fo.read(skip=self.header_lines, cls=self.cls, skipfooter=skipfooter, index_col=self.index_cols, extra_cols=self.extra_columns)
-        self.setBase(results)   # Override with original DataFrame from BaseDF with DF read just now
+        results = self.fo.read(skip=self.header_lines, cls=self.cls,
+                               skipfooter=skipfooter, index_col=self.index_cols,
+                               extra_cols=self.extra_columns)
+        self.setBase(results)
+        self.export_df = DataFrame()
         return self.getBase()
 
     def _postReadProcess(self):
@@ -416,22 +474,27 @@ class BaseReaderWriter(BaseDF):
         return
 
     def examinRow(self, row2Examin):
-        if not self.getBase():
+        data = self.getBase()
+        if data is None or len(data) == 0:
             print("examinRow: self.item is None")
             return
         offset = self.header_lines + 1 + 1
         actual_row = row2Examin - offset
-
-        self.getBase()[actual_row].print()
+        row = data.iloc[actual_row] if isinstance(data, DataFrame) else data[actual_row]
+        if isinstance(row, BaseObject):
+            row.print()
+        else:
+            print(row)
         return actual_row
 
     def getUniqueRows(self, colList=None):
+        """Honor the caller's columns; fall back to configured uniqueCols."""
         if not colList:
-            if not self.uniqueCols:
-                print("Please set uniqueCols")
-                return None
             colList = self.uniqueCols
-        self.uniqueRows  = self.getDF().drop_duplicates(subset=self.uniqueCols)
+        if not colList:
+            print("Please set uniqueCols")
+            return None
+        self.uniqueRows = self.getDF().drop_duplicates(subset=colList)
         return self.uniqueRows
 
     def getUniqueValuesForCol(self, colName):
@@ -440,13 +503,16 @@ class BaseReaderWriter(BaseDF):
         return sorted(uvals)
 
     def getDetailsBySymbol(self, symbol):
+        if self.cls is None:
+            return None
         for item in self.getBase():
-            if isinstance(item, self.cls):
-                if item.Symbol == symbol:
-                    return item
+            if isinstance(item, self.cls) and item.Symbol == symbol:
+                return item
         return None
 
     def process(self, method):
+        """Run the callback for each record and return the last result (None if empty)."""
+        rc = None
         for row in self.getBase():
             rc = method(row)
         return rc
@@ -461,35 +527,47 @@ class BaseReaderWriter(BaseDF):
         return
 
     def getClassMembersFormats(self):
-        if not self.colFormats:
+        if self.colFormats is None:
+            if self.cls is None:
+                return {}
             self.setClassMembersByTypes(self.cls)
         return self.colFormats.getBase()
 
-    def export_class_data_to_df(self):
-        if len(self.export_df) > 1:
+    def export_class_data_to_df(self, refresh=False):
+        """Return prepared export data or rebuild it from the backing records.
+
+        Set refresh=True to explicitly discard an existing prepared export.
+        """
+        # Keep the original multi-row export contract: callers may have
+        # intentionally assembled or formatted export_df before saving.
+        if not refresh and len(self.export_df) > 1:
             return self.export_df
-        class_instances = self.getBase()
-        for instance in class_instances:
-            data = {}
-            for key, value in instance.__dict__.items():
-                if value:
-                    if isinstance(value, BaseObject):
-                        val = value.getBase()
-                    else:
-                        val = value
-                    data[key] = [val]
-                else:
-                    data[key] = None
-            instance_df = pd.DataFrame(data) #, dtype=dtypes)
-            # frmts = self.get
-            self.export_df = pd.concat([self.export_df, instance_df], ignore_index=True)
-            self.assignFormats()
+
+        instances = self.getBase()
+
+        # A single prepared row is also valid when there are no backing rows.
+        if not refresh and len(instances) == 0 and len(self.export_df) > 0:
+            return self.export_df
+
+        if isinstance(instances, DataFrame):
+            self.export_df = instances.copy()
+        else:
+            rows = []
+            for instance in instances:
+                # Retain the existing attribute-based schema, including internal fields.
+                # Values are unwrapped only one level; no recursive conversion.
+                rows.append({
+                    key: value.getBase() if isinstance(value, BaseObject) else value
+                    for key, value in vars(instance).items()
+                })
+            self.export_df = DataFrame.from_records(rows)
+        self.assignFormats()
         return self.export_df
 
     def assignFormats(self):
-        formats = self.getClassMembersFormats()
-        for membr, frmt in formats.items():
-            self.export_df[membr] = pd.to_numeric(self.export_df[membr], errors='coerce')
+        for membr in self.getClassMembersFormats():
+            if membr in self.export_df.columns:
+                self.export_df[membr] = pd.to_numeric(self.export_df[membr], errors="coerce")
         return self.export_df
 
 @dataclass
