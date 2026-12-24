@@ -1,12 +1,12 @@
 import inspect
 import math
 
-from dataclasses import dataclass, field, fields
+from dataclasses import MISSING, dataclass, field, fields
 from pprint import pprint
 
 import pandas as pd
 from pandas import DataFrame
-from datetime import  datetime
+from datetime import date, datetime
 
 import time
 
@@ -18,9 +18,11 @@ def bell():
 # ============================================================
 # Common missing-value helper
 # ============================================================
-from typing import get_type_hints, Any
+from types import UnionType
+from typing import get_type_hints, Any, Union, get_args, get_origin
 
 def is_missing(value: Any) -> bool:
+    """Recognize scalar missing values; ambiguous missing-value checks fall back to False."""
     if value is None:
         return True
 
@@ -67,7 +69,13 @@ class Square(Rectangle):
 @dataclass
 class BaseObject:
     # _item : any = None
+    """Foundation for dataclass records, scalar wrappers and reusable utilities.
+
+    A composite record stores its own fields; scalar wrappers store their value
+    in _item. Keep getBase/setBase as the common access interface.
+    """
     def setBase(self, base_val):
+        """Store the underlying value; subclasses may normalize it."""
         self._item = base_val
         return
     def _init_none(self):
@@ -75,6 +83,7 @@ class BaseObject:
         return
 
     def setClassMembers(self):
+        """Initialize shared debug and header state for each object."""
         self.resetDebug()
         self.setHeader()
         return
@@ -88,6 +97,7 @@ class BaseObject:
         return
 
     def getBase(self):
+        """Return the underlying _item without formatting or conversion."""
         return self._item
     def equals(self, other):
         if isinstance(other, BaseObject):
@@ -137,7 +147,9 @@ class BaseObject:
         return res
 
     def __lt__(self, other):
-        return self.getBase() < other.getBase()
+        if isinstance(other, BaseObject):
+            other = other.getBase()
+        return self.getBase() < other
 
     def __add__(self, other):
         if isinstance(other, BaseObject):
@@ -213,10 +225,6 @@ class BaseObject:
             if col_name in df.columns:
                 df.drop(col_name, axis=1, inplace=True)
         return
-    def remove_dollarsign(self):
-        if isinstance(self.getBase(), str):
-            self.setBase(self.getBase().replace("$", ""))
-        return
 
     def getClassMembers(self, cls):
         members = {f.name: f.type for f in fields(cls)}
@@ -248,6 +256,7 @@ class BaseObject:
         return self.classMemberHeader()
 
     def classMemberHeader(self):
+        """Build and cache the default column names from record members."""
         lm = self.toListOfDict()
         header = []
         # self.setHeader()
@@ -258,29 +267,21 @@ class BaseObject:
         return header
 
     def toDF(self, sep=":", header=None):
-        res_dict_list = self.toListOfDict()
+        """Export one row, using primitive values for wrapped fields."""
+        # Preserve custom headers, including the existing short-header behavior.
         if not header:
             header = self.getHeader()
-        i = 0
-        res_msg = ""  # A result string
-        fres = {}
-        len_header = len(header)
-        if isinstance(res_dict_list, list):
-            for val in res_dict_list:
-                # print(val)
-                # if header[i] == val[0]:
-                fres[header[i]] = val[1]
-                if not val[1]:
-                    disval = ""
-                else:
-                    disval = val[1]
-                res_msg = res_msg + str(disval) + sep
-                i = i+1
-                if i >= len_header:      # This fixed issue of supplied shorter header
-                    break
-        bs_df_res = [fres]
-        bdf = pd.DataFrame(bs_df_res)
-        return bdf, res_msg
+        row = {}
+        display = []
+        for name, (_, value) in zip(header, self.toListOfDict()):
+            # Pandas should receive primitive values, not BaseFloat/BaseInt objects.
+            if isinstance(value, BaseObjectItem):
+                value = value.getBase()
+            row[name] = value
+            # Missing data is blank, but zero and False are meaningful values.
+            display.append("" if is_missing(value) else str(value))
+        message = sep.join(display) + sep if display else ""
+        return pd.DataFrame([row]), message
 
     def _postRowRead(self):  # To Support Reading CVS file reading a row and process each row
         pass
@@ -297,6 +298,7 @@ class BaseObject:
     #         if not k.startswith("_")
     #     }
     def to_dict(self) -> dict:
+        """Export public attributes, unwrapping scalar fields one level only."""
         return {
             name: (
                 value.getBase()
@@ -312,6 +314,7 @@ class BaseObject:
         return json.dumps(self.to_dict())
 
     def to_redis_dict(self):
+        """Prepare a flat dictionary by replacing None with an empty string."""
         return {
             k: "" if v is None else v
             for k, v in self.to_dict().items()
@@ -324,40 +327,56 @@ class BaseObject:
 
     @classmethod
     def from_dict(cls, d: dict):
+        """Construct a dataclass from field names, ignoring unknown keys.
+
+        Omitted fields retain declared defaults; explicit missing values become
+        None. Wrapper annotations delegate conversion to from_value.
+        """
         field_types = get_type_hints(cls)
         mapped = {}
-
-        for field_name, field_type in field_types.items():
-            raw_value = d.get(field_name, None)
-            mapped[field_name] = cls.convert_value(raw_value, field_type)
-
-        c = cls(**mapped)
-        return c
+        for f in fields(cls):
+            # Non-init fields are computed by the dataclass, not constructor inputs.
+            if not f.init:
+                continue
+            # Let dataclass defaults/default factories run for omitted fields.
+            if f.name not in d and (f.default is not MISSING or f.default_factory is not MISSING):
+                continue
+            mapped[f.name] = cls.convert_value(d.get(f.name), field_types.get(f.name, f.type))
+        return cls(**mapped)
 
     @classmethod
     def convert_value(cls, value: Any, target_type: Any):
+        """Convert a value using its target wrapper type when one is available."""
         if is_missing(value):
             return None
 
-        if hasattr(target_type, "from_value"):
-            return target_type.from_value(value)
+        # Handle Optional[T] and T | None without changing other unions.
+        args = get_args(target_type)
+        if get_origin(target_type) in (Union, UnionType) and type(None) in args:
+            non_none = [arg for arg in args if arg is not type(None)]
+            if len(non_none) == 1:
+                target_type = non_none[0]
 
+        if hasattr(target_type, "from_value"):
+            # Avoid converting an object that already has the correct wrapper type.
+            if isinstance(target_type, type) and isinstance(value, target_type):
+                return value
+            return target_type.from_value(value)
         return value
 
 @dataclass
 class BaseObjectItem(BaseObject):
+    """Base for scalar wrappers around a single underlying _item value.
+
+    Subclasses can customize from_value for parsing and __post_init__ for
+    constructor normalization.
+    """
     _item: any
 
     @classmethod
     def from_dict(cls, d: dict):
-        field_types = get_type_hints(cls)
-        mapped = {}
-
-        for field_name, field_type in field_types.items():
-            raw_value = d.get(field_name, None)
-            mapped[field_name] = cls._to_type(raw_value, field_type)
-
-        return cls(**mapped)
+        """Build a scalar wrapper from its underlying _item value."""
+        return cls.from_value(d.get("_item"))
     def __post_init__(self):
         # super().__post_init__()
         self.setClassMembers()
@@ -373,6 +392,7 @@ class BaseObjectItem(BaseObject):
 
     @classmethod
     def get_clean_value(cls, value: Any):
+        """Strip common input decorations and recognize blank or '--' input."""
         clean_value = (
             str(value)
             .replace(",", "")
@@ -391,7 +411,9 @@ class BaseObjectItem(BaseObject):
 
 @dataclass
 class BaseBool(BaseObjectItem):
+    """Boolean wrapper. Use from_value for textual true/false input."""
     def __post_init__(self):
+        super().__post_init__()
         self.setBase(bool(self.getBase()))
         return
     def __str__(self):
@@ -399,6 +421,7 @@ class BaseBool(BaseObjectItem):
 
     @classmethod
     def from_value(cls, value: Any):
+        """Parse common true/false spellings before falling back to bool(value)."""
         if is_missing(value):
             return None
 
@@ -417,7 +440,9 @@ class BaseBool(BaseObjectItem):
 
 @dataclass
 class BaseInt(BaseObjectItem):
+    """Integer wrapper with conversion, arithmetic and Excel display metadata."""
     def __post_init__(self):
+        super().__post_init__()
         self.remove_commas()
         if not self.valid_number_value():
             self.setBase(0)
@@ -443,6 +468,7 @@ class BaseInt(BaseObjectItem):
             return BaseInt(self.getBase() * other)
         return BaseInt(self.getBase() * other)
     def __truediv__(self, other):
+        """Preserve the original integer result (fractional part is truncated)."""
         if isinstance(other, BaseInt):
             other = other.getBase()
             return BaseInt(self.getBase() / other)
@@ -481,6 +507,7 @@ class BaseInt(BaseObjectItem):
 
     @classmethod
     def from_value(cls, value: Any):
+        """Convert a cleaned value to BaseInt, or return None on invalid input."""
         if is_missing(value):
             return None
         cv = BaseObjectItem.get_clean_value(value)
@@ -504,6 +531,7 @@ class MyInteger(int, BaseObject):  # Assuming OtherClass is defined elsewhere
 
 @dataclass
 class BaseFloat(BaseObjectItem):
+    """Floating-point wrapper with arithmetic, rounding and comparison helpers."""
     def __post_init__(self):
         super(BaseFloat, self).__post_init__()
         self.remove_commas()
@@ -551,8 +579,6 @@ class BaseFloat(BaseObjectItem):
     def zero(self):
         self.setBase(0)
         return
-    def isZero(self):
-        return self.getBase() == 0
 
     def isNaN(self):
         return math.isnan(self.getBase())
@@ -586,14 +612,13 @@ class BaseFloat(BaseObjectItem):
             return self.getBase() < other
         return self.getBase() < other
     def __eq__(self, other):
-        if isinstance(other, BaseFloat):
+        """Compare underlying values rather than wrapper identities."""
+        if isinstance(other, BaseObjectItem):
             other = other.getBase()
         return self.getBase() == other
     def __ne__(self, other):
-        if isinstance(other, BaseFloat):
-            other = other.getBase()
-            return self.getBase() != other
-        return
+        """Keep inequality consistent with the equality operator."""
+        return not self == other
 
     def __str__(self):
         pres = self.pres
@@ -616,6 +641,7 @@ class BaseFloat(BaseObjectItem):
 
 @dataclass
 class BasePercentage(BaseFloat):
+    """Percentage wrapper; retains the supplied numeric scale without rescaling."""
     def __post_init__(self):
         super().__post_init__()
         return
@@ -652,7 +678,9 @@ class BasePercentage(BaseFloat):
 
 @dataclass
 class BaseString(BaseObjectItem):
+    """String wrapper with padded display and trimmed factory conversion."""
     def __post_init__(self):
+        super().__post_init__()
         return
 
     def isNaN(self):
@@ -663,8 +691,9 @@ class BaseString(BaseObjectItem):
         return "{:<10}".format(str(self.getBase()))
 
     def __eq__(self, other):
-        res = self.getBase() == other.getBase()
-        return res
+        if isinstance(other, BaseObjectItem):
+            other = other.getBase()
+        return self.getBase() == other
 
     @classmethod
     def from_value(cls, value: Any):
@@ -675,6 +704,7 @@ class BaseString(BaseObjectItem):
 
 @dataclass
 class BaseMoney(BaseFloat):
+    """Money wrapper supporting dollar signs, commas and accounting negatives."""
     def __post_init__(self):
         self.remove_dollarsign()
         self.replace_paran_to_neg()
@@ -692,25 +722,26 @@ class BaseMoney(BaseFloat):
 
     @classmethod
     def from_value(cls, value):
-
-        if value is None:
+        """Parse plain or formatted money, including accounting-style negatives."""
+        if is_missing(value):
             return None
 
         cv = BaseObjectItem.get_clean_value(value)
-        if cv is None:
+        if cv is None or cv.startswith("Upd"):
             return None
-        if cv.startswith("Upd"):
-            return None
+        # Accounting statements represent negative amounts with parentheses.
+        if cv.startswith("(") and cv.endswith(")"):
+            cv = "-" + cv[1:-1].strip()
         try:
             cv = float(cv)
-        except:
+        except ValueError:
             print("Invalid money : .." + str(cv) + "..")
             return None
-
-        return cls(_item=float(cv))
+        return cls(_item=cv)
 
 @dataclass
 class BasePrice(BaseFloat):
+    """Price wrapper rounded to two decimal places during construction."""
     def __post_init__(self):
         super().__post_init__()
         if self.getBase() is None:
@@ -727,28 +758,30 @@ class BasePrice(BaseFloat):
             other = other.getBase()
         return BasePrice(self.getBase() * other)
 
-import pandas_market_calendars as mcal
 
 @dataclass
 class BaseDate(BaseObjectItem):
+    """Date wrapper backed by datetime, accepting MM/DD/YYYY, date or datetime."""
     def __post_init__(self):
         super().__post_init__()
-        self.date_format = '%m/%d/%Y'
-        dt = ""
-        if self.getBase() == "--":
-            self.setBase("01/01/1900")
-            # self.item = "01/01/1900"
-        dtp = None
-        try:
-            dtp = datetime.strptime(self.getBase(), self.date_format)
-        except:
-            print("Incorrect value " + str(self.getBase()))
+        self.date_format = "%m/%d/%Y"
+        value = self.getBase()
+        if isinstance(value, datetime):
             return
-        finally:
-            self.setBase(dtp)
-        return
+        if isinstance(value, date):
+            self.setBase(datetime.combine(value, datetime.min.time()))
+            return
+        # Retain the legacy placeholder date for existing callers.
+        if isinstance(value, str) and value == "--":
+            value = "01/01/1900"
+        try:
+            self.setBase(datetime.strptime(value, self.date_format))
+        except (TypeError, ValueError):
+            print("Incorrect value " + str(value))
+            self.setBase(None)
 
     def getNoDaysFromToday(self):
+        """Return signed days relative to today; past values are negative."""
         try:
             noDays = self.getBase() - BaseDate(Today()).getBase()
         except:
@@ -774,38 +807,44 @@ class BaseDate(BaseObjectItem):
 
     def to_dd_mm_yy(self, other):
         try:
-            # Parse the string date into a datetime object
-            other_date = datetime.strptime(other, "%m/%d/%Y")
-        except ValueError:
-            raise ValueError(f"Invalid date format. Expected 'DD/MM/YYYY', got: {other}")
-        return other_date
-    def __lt__(self, other: str) -> bool:
-        """
-        Compare if the instance date is less than a given string date.
-        :param other: Date in string format (e.g., "02/10/2025").
-        :return: True if the instance date is less than the given date.
-        """
+            return datetime.strptime(other, self.date_format)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid date format. Expected 'MM/DD/YYYY', got: {other}") from exc
+    def _comparison_value(self, other):
+        """Normalize supported date operands to datetime for comparison."""
+        if isinstance(other, BaseDate):
+            return other.getBase()
+        if isinstance(other, datetime):
+            return other
+        if isinstance(other, date):
+            return datetime.combine(other, datetime.min.time())
         if isinstance(other, str):
-            other = BaseDate(other)
-        # Compare the instance date with the parsed date
-        return self.getBase() < other.getBase()
+            try:
+                return datetime.strptime(other, self.date_format)
+            except ValueError:
+                return NotImplemented
+        return NotImplemented
+
+    def __lt__(self, other):
+        other = self._comparison_value(other)
+        if other is NotImplemented:
+            return NotImplemented
+        return self.getBase() < other
     def __eq__(self, other):
-        if isinstance(other, str):
-            other = BaseDate(other)
-        return self.getBase() == other.getBase()
-    def __gt__(self, other: str) -> bool:
-        """
-        Compare if the instance date is less than a given string date.
-        :param other: Date in string format (e.g., "02/10/2025").
-        :return: True if the instance date is less than the given date.
-        """
-        if isinstance(other, str):
-            other = BaseDate(other)
-        # Compare the instance date with the parsed date
-        return self.getBase() > other.getBase()
+        other = self._comparison_value(other)
+        if other is NotImplemented:
+            return NotImplemented
+        return self.getBase() == other
+    def __gt__(self, other):
+        other = self._comparison_value(other)
+        if other is NotImplemented:
+            return NotImplemented
+        return self.getBase() > other
 
     def isToday(self):
-        return self.getBase().date() == Today()
+        """Compare calendar dates, ignoring the time component."""
+        value = self.getBase()
+        return value is not None and value.date() == date.today()
 
 
 import logging
@@ -1063,26 +1102,4 @@ def Dbg_save_file(fileName: any):
     return
 
 if __name__ == '__main__':
-    Dbg_save_file()
     test_each_base_type_from_dict()
-    from common_include import *
-    # from common_include import MFList
-    # print(MFList)
-    # DbgComposite()
-    # print({"UnitDbg" : unittest})
-    # DbgLogger()  # Comeback for Dbging timeEST
-    howToInstallThisLib()
-    # Dbg_save_file()
-    # DbgBaseDate()
-    bf = BasePrice(2.2525)
-    df_bf = bf.export_class_data_to_df()
-    print(df_bf)
-    # bf= bf*1000.0
-    print(bf.isPennyStock())
-    print(bf)
-    round_up_down_Dbg()
-    Dbg_save_file()
-    a = BaseMoney(1)
-    DbgBasics()
-    DbgBaseDate()
-    DbgBaseFltMnyPerc()
