@@ -10,6 +10,11 @@ from datetime import date, datetime
 
 import time
 
+import os
+import logging
+from threading import RLock
+
+
 def bell():
     import tkinter as tk
     root = tk.Tk()
@@ -847,34 +852,58 @@ class BaseDate(BaseObjectItem):
         return value is not None and value.date() == date.today()
 
 
-import logging
 
 class Logger:
+    """Reusable logger that prevents duplicate handlers."""
+
+    _handler_lock = RLock()
+
     def __init__(self, name: str, log_file: str = "app.log"):
-        # Create a custom logger
+
         self.logger = logging.getLogger(name)
-        self.logger.setLevel(logging.DEBUG)  # Set the base logging level
+        self.logger.setLevel(logging.DEBUG)
 
-        # Create handlers
-        console_handler = logging.StreamHandler()
-        file_handler = logging.FileHandler(log_file)
+        destination = os.path.normcase(
+            os.path.abspath(log_file)
+        )
 
-        # Set log level for handlers
-        console_handler.setLevel(logging.INFO)
-        file_handler.setLevel(logging.DEBUG)
+        formatter = logging.Formatter(
+            "%(asctime)s - %(name)s - "
+            "%(levelname)s - %(message)s"
+        )
 
-        # Create formatters and add them to handlers
-        formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-        console_handler.setFormatter(formatter)
-        file_handler.setFormatter(formatter)
+        with self._handler_lock:
 
-        # Add handlers to the logger
-        self.logger.addHandler(console_handler)
-        self.logger.addHandler(file_handler)
+            # Check if a handler for this file already exists.
+            has_file = any(
+                isinstance(h, logging.FileHandler)
+                and os.path.normcase(h.baseFilename) == destination
+                for h in self.logger.handlers
+            )
+
+            # Check if a console handler already exists.
+            has_console = any(
+                isinstance(h, logging.StreamHandler)
+                and not isinstance(h, logging.FileHandler)
+                for h in self.logger.handlers
+            )
+
+            if not has_console:
+                console_handler = logging.StreamHandler()
+                console_handler.setLevel(logging.INFO)
+                console_handler.setFormatter(formatter)
+                self.logger.addHandler(console_handler)
+
+            if not has_file:
+                file_handler = logging.FileHandler(log_file)
+                file_handler.setLevel(logging.DEBUG)
+                file_handler.setFormatter(formatter)
+                self.logger.addHandler(file_handler)
+
+        return
 
     def get_logger(self):
         return self.logger
-
 
 @dataclass
 class MyObject(BaseObject):
@@ -1101,5 +1130,14 @@ def Dbg_save_file(fileName: any):
     b._saveResults(listOfInterest=listOfInterest, fileName=fileName)
     return
 
+def logger_test():
+    logger = Logger("TradeProcessing").get_logger()
+
+    logger.info("Starting trade processing")
+    logger.debug("Reading trading history")
+    logger.warning("Missing data")
+    logger.error("Processing failed")
+    return
 if __name__ == '__main__':
+    logger_test()
     test_each_base_type_from_dict()
