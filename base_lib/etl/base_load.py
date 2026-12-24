@@ -1,65 +1,117 @@
+"""Reusable ETL loaders for CSV files and in-memory DataFrames.
+
+Business-specific loaders can override the existing preparation, validation
+and conversion methods without changing the overall loading workflow.
+"""
+
 from __future__ import annotations
 
-import common_include as C
-import pandas as pd
-
 from abc import ABC, abstractmethod
+from dataclasses import MISSING, dataclass, field, fields
+from inspect import Parameter, signature
 from typing import Any, Optional
 
+import pandas as pd
+
+from base_lib.core.base_classes import is_missing
 from base_lib.etl.base_etl import BaseETLObject, LoadResult
 
 
-@C.dataclass
+@dataclass
 class BaseLoad(BaseETLObject, ABC):
+    """Orchestrate source loading, validation and optional object conversion."""
+
     Name: str
-    RequiredColumns: list = C.field(default_factory=list)
+    RequiredColumns: list = field(default_factory=list)
     LoadType: str = "main"
     TargetClass: Optional[type] = None
     ObjectList: Optional[list] = None
 
+    # Keyword-only fields preserve the positional constructors of subclasses.
+    ColumnMap: dict = field(default_factory=dict, kw_only=True)
+    CaptureExceptions: bool = field(default=False, kw_only=True)
+    ClearObjectListOnRun: bool = field(default=False, kw_only=True)
+    UseDataclassDefaults: bool = field(default=False, kw_only=True)
+    RejectDuplicateColumns: bool = field(default=False, kw_only=True)
+
     def run(self) -> LoadResult:
+        """Execute the existing load stages and return their result.
+
+        By default unexpected exceptions propagate, as in the original loader.
+        Enable CaptureExceptions to return those errors in LoadResult instead.
+        """
         result = LoadResult(Name=self.Name, LoadType=self.LoadType)
 
-        raw_data = self.load_raw()
-        result.RawData = raw_data
+        # Some existing callers intentionally keep the last successful objects.
+        if self.ClearObjectListOnRun:
+            self.ObjectList = None
 
-        self.validate_raw(raw_data=raw_data, result=result)
-        if result.HasErrors:
-            return result
+        step = "load_raw"
 
-        prepared_df = self.create_prepared(raw_data=raw_data)
-        self.validate_prepared(df=prepared_df, result=result)
-        if result.HasErrors:
-            return result
+        try:
+            raw_data = self.load_raw()
+            result.RawData = raw_data
 
-        if self.TargetClass is not None:
-            object_list = self.convert_to_objects(df=prepared_df, result=result)
+            step = "validate_raw"
+            self.validate_raw(raw_data=raw_data, result=result)
             if result.HasErrors:
                 return result
 
-            self.validate_objects(object_list=object_list, result=result)
+            step = "create_prepared"
+            prepared_df = self.create_prepared(raw_data=raw_data)
+
+            # Map the prepared source names to application/dataclass names
+            # before validating the required columns.
+            if self.ColumnMap and isinstance(prepared_df, pd.DataFrame):
+                step = "column_mapping"
+                prepared_df = prepared_df.rename(columns=self.ColumnMap)
+
+            step = "validate_prepared"
+            self.validate_prepared(df=prepared_df, result=result)
             if result.HasErrors:
                 return result
 
-            self.ObjectList = object_list
-            result.ObjectList = object_list
+            if self.TargetClass is not None:
+                step = "convert_to_objects"
+                object_list = self.convert_to_objects(df=prepared_df, result=result)
+                if result.HasErrors:
+                    return result
 
-        result.PreparedData = prepared_df
-        result.RowCount = len(prepared_df)
-        result.IsValid = True
+                step = "validate_objects"
+                self.validate_objects(object_list=object_list, result=result)
+                if result.HasErrors:
+                    return result
+
+                self.ObjectList = object_list
+                result.ObjectList = object_list
+
+            result.PreparedData = prepared_df
+            result.RowCount = len(prepared_df)
+            result.IsValid = True
+
+        except Exception as ex:
+            if not self.CaptureExceptions:
+                raise
+            # Record the actual failing stage without masking the error type.
+            message = f"{self.Name}: {type(ex).__name__}: {ex}"
+            result.add_error(step, message, invalidate=True)
+
         return result
 
     @abstractmethod
     def load_raw(self) -> Any:
+        """Read the raw source data."""
         raise NotImplementedError
 
     @abstractmethod
     def create_prepared(self, raw_data: Any) -> pd.DataFrame:
+        """Normalize source data into a DataFrame."""
         raise NotImplementedError
 
     def validate_raw(self, raw_data: Any, result: LoadResult) -> None:
         if raw_data is None:
             result.add_error("validate_raw", f"{self.Name}: raw data is None")
+        return
 
     def validate_prepared(self, df: pd.DataFrame, result: LoadResult) -> None:
         if df is None:
@@ -67,17 +119,32 @@ class BaseLoad(BaseETLObject, ABC):
             return
 
         if not isinstance(df, pd.DataFrame):
-            result.add_error("validate_prepared", f"{self.Name}: prepared data must be pandas DataFrame")
+            result.add_error(
+                "validate_prepared", f"{self.Name}: prepared data must be pandas DataFrame"
+            )
             return
 
         missing_cols = [col for col in self.RequiredColumns if col not in df.columns]
         if missing_cols:
             result.add_error(
                 "validate_prepared",
-                f"{self.Name}: missing required columns: {missing_cols}"
+                f"{self.Name}: missing required columns: {missing_cols}",
             )
 
+        # When mapping is requested, reject name collisions rather than silently
+        # dropping or overwriting duplicate columns during record conversion.
+        if self.ColumnMap or self.RejectDuplicateColumns:
+            duplicates = df.columns[df.columns.duplicated()].unique().tolist()
+            if duplicates:
+                result.add_error(
+                    "validate_prepared",
+                    f"{self.Name}: duplicate prepared columns: {duplicates}",
+                )
+
+        return
+
     def convert_to_objects(self, df: pd.DataFrame, result: LoadResult) -> list:
+        """Convert records independently and collect errors for rejected rows."""
         object_list = []
 
         if self.TargetClass is None:
@@ -90,37 +157,73 @@ class BaseLoad(BaseETLObject, ABC):
                 obj = self.create_object_from_row(row=row)
                 object_list.append(obj)
             except Exception as ex:
-                result.add_error(
-                    "convert_to_objects",
-                    f"{self.Name}: row {i} conversion failed: {str(ex)}"
+                # Keep the original zero-based row position and include the
+                # DataFrame index to make the failing source row easier to locate.
+                message = (
+                    f"{self.Name}: row {i} conversion failed: {ex}"
+                    f" (source index={df.index[i]!r})"
                 )
+                result.add_error("convert_to_objects", message)
 
         return object_list
 
     def create_object_from_row(self, row: dict) -> Any:
+        """Map a row to the target dataclass using its existing factory, if any."""
         if self.TargetClass is None:
             raise ValueError(f"{self.Name}: TargetClass is None")
 
         target_fields = self.get_target_class_field_names()
+        factory = getattr(self.TargetClass, "from_dict", None)
+
+        if not hasattr(self.TargetClass, "from_dict"):
+            # Plain dataclasses cannot accept init=False/ClassVar fields as
+            # constructor arguments. Respect custom **kwargs constructors.
+            parameters = signature(self.TargetClass).parameters
+            accepts_kwargs = any(
+                p.kind == Parameter.VAR_KEYWORD for p in parameters.values()
+            )
+            if not accepts_kwargs:
+                target_fields = [
+                    name for name in target_fields
+                    if name in parameters
+                    and parameters[name].kind in (
+                        Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY
+                    )
+                ]
+
+        default_fields = set()
+        if self.UseDataclassDefaults:
+            default_fields = {
+                f.name for f in fields(self.TargetClass)
+                if f.init and (f.default is not MISSING or f.default_factory is not MISSING)
+            }
 
         mapped_row = {}
+
         for field_name in target_fields:
+            # Omit only genuinely absent fields with defaults. Explicit None
+            # and NaN still become None, so callers can distinguish missing keys.
+            if field_name not in row and field_name in default_fields:
+                continue
             mapped_row[field_name] = self.normalize_row_value(row.get(field_name, None))
 
         if hasattr(self.TargetClass, "from_dict"):
-            return self.TargetClass.from_dict(mapped_row)
+            obj = factory(mapped_row)
+        else:
+            obj = self.TargetClass(**mapped_row)
 
-        return self.TargetClass(**mapped_row)
+        return obj
 
     def normalize_row_value(self, value: Any) -> Any:
-        if pd.isna(value):
-            return None
-        return value
+        """Convert scalar pandas missing values without treating lists as scalars."""
+        if pd.api.types.is_scalar(value) and is_missing(value):
+            result = None
+        else:
+            result = value
+        return result
 
     def get_target_class_field_names(self) -> list:
-        """
-        Returns dataclass field names for TargetClass.
-        """
+        """Return the original dataclass field-name list for custom factories."""
         if self.TargetClass is None:
             return []
 
@@ -129,7 +232,8 @@ class BaseLoad(BaseETLObject, ABC):
                 f"{self.Name}: TargetClass {self.TargetClass} is not a dataclass"
             )
 
-        return list(self.TargetClass.__dataclass_fields__.keys())
+        field_names = list(self.TargetClass.__dataclass_fields__.keys())
+        return field_names
 
     def validate_objects(self, object_list: list, result: LoadResult) -> None:
         if object_list is None:
@@ -139,34 +243,51 @@ class BaseLoad(BaseETLObject, ABC):
         if len(object_list) == 0:
             result.add_error("validate_objects", f"{self.Name}: no objects created")
 
+        return
 
-
-
-@C.dataclass
-class DataFrameLoad(BaseLoad):
-    SourceDf: Optional[pd.DataFrame] = None
-
-    def load_raw(self) -> Any:
-        if self.SourceDf is None:
-            return None
-        return self.SourceDf.copy()
-
-    def create_prepared(self, raw_data: Any) -> pd.DataFrame:
+    def _prepare_dataframe(self, raw_data: pd.DataFrame) -> pd.DataFrame:
+        """Copy the source and strip whitespace from column names."""
         df = raw_data.copy()
         df.columns = [str(col).strip() for col in df.columns]
         return df
 
 
-@C.dataclass
-class CSVLoad(BaseLoad):
-    FilePath: str = ""
-    fld_sep: str = ","
-    ReadCsvKwargs: dict = C.field(default_factory=dict)
+@dataclass
+class DataFrameLoad(BaseLoad):
+    """Read and prepare a DataFrame without altering the caller's source."""
+
+    SourceDf: Optional[pd.DataFrame] = None
 
     def load_raw(self) -> Any:
-        return pd.read_csv(self.FilePath, **self.ReadCsvKwargs, sep=self.fld_sep)
+        if self.SourceDf is None:
+            return None
+
+        df = self.SourceDf.copy()
+        return df
 
     def create_prepared(self, raw_data: Any) -> pd.DataFrame:
-        df = raw_data.copy()
-        df.columns = [str(col).strip() for col in df.columns]
+        df = self._prepare_dataframe(raw_data)
+        return df
+
+
+@dataclass
+class CSVLoad(BaseLoad):
+    """Read a CSV using the existing separator and pandas read options."""
+
+    FilePath: str = ""
+    fld_sep: str = ","
+    ReadCsvKwargs: dict = field(default_factory=dict)
+
+    def load_raw(self) -> Any:
+        # Do not modify the caller's dictionary. An explicit sep or delimiter
+        # in ReadCsvKwargs takes precedence over the fallback fld_sep.
+        read_kwargs = self.ReadCsvKwargs.copy()
+        if "sep" not in read_kwargs and "delimiter" not in read_kwargs:
+            read_kwargs["sep"] = self.fld_sep
+
+        df = pd.read_csv(self.FilePath, **read_kwargs)
+        return df
+
+    def create_prepared(self, raw_data: Any) -> pd.DataFrame:
+        df = self._prepare_dataframe(raw_data)
         return df
