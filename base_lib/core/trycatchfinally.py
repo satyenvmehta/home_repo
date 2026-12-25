@@ -1,4 +1,4 @@
-from typing import Callable, Any, Optional, Type
+from base_lib.common.std import Callable, Any, Optional, Type, dataclass, field
 
 '''
 Key Points:
@@ -91,8 +91,6 @@ catch_block: Callable[[Exception, Any], Any] (optional) – A function to handle
 finally_block: Callable[[Any], Any] (optional) – A function to execute after the try or catch blocks, usually for cleanup or final steps. It receives the result from try_block (if available).
 result: Any – The value returned by the try_block. Available only after the run() method is called.
 '''
-from dataclasses import dataclass, field
-from typing import Callable, Optional, Any
 
 @dataclass
 class TryCatchFinally:

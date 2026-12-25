@@ -1,7 +1,7 @@
 """Small system and date utilities. Importing this module has no side effects."""
 import os
 import sys
-from datetime import date
+from base_lib.common.std import date
 
 
 def setpath(path=None):

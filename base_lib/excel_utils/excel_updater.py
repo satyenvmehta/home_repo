@@ -4,8 +4,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import Path
+from base_lib.common.std import dataclass, Path
 
 from openpyxl import load_workbook
 from openpyxl.formatting.rule import CellIsRule, FormulaRule

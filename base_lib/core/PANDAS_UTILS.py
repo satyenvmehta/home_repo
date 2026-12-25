@@ -3,7 +3,7 @@ import os
 
 # from base_lib.core.common_include import *
 import pandas as pd
-from dataclasses import dataclass
+from base_lib.common.std import dataclass
 from pandas import DataFrame
 from base_lib.core.base_classes import BaseObject, BaseString
 

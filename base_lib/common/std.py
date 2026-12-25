@@ -1,11 +1,15 @@
 """Standard-library convenience imports; no pandas, Excel or application imports."""
 
+from abc import ABC, abstractmethod
 from dataclasses import MISSING, dataclass, field, fields
 from datetime import date, datetime, time, timedelta, timezone
+from enum import Enum
 from pathlib import Path
+from types import UnionType
 from typing import (
     Any, Callable, ClassVar, Dict, Generic, Iterable, Iterator, List,
-    Mapping, Optional, Sequence, Tuple, TypeVar, Union,
+    Mapping, Optional, Sequence, Tuple, Type, TypeVar, Union,
+    get_args, get_origin, get_type_hints,
 )
 
 
@@ -16,9 +20,10 @@ def date_now(fmt="%Y-%m-%d %H:%M"):
 
 
 __all__ = [
-    "MISSING", "dataclass", "field", "fields",
+    "ABC", "abstractmethod", "MISSING", "dataclass", "field", "fields",
     "date", "datetime", "time", "timedelta", "timezone", "Path",
     "Any", "Callable", "ClassVar", "Dict", "Generic", "Iterable",
     "Iterator", "List", "Mapping", "Optional", "Sequence", "Tuple",
-    "TypeVar", "Union", "date_now",
+    "Enum", "Type", "TypeVar", "Union", "UnionType",
+    "get_args", "get_origin", "get_type_hints", "date_now",
 ]
