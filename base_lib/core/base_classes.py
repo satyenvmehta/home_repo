@@ -201,9 +201,14 @@ class BaseObject:
             print("Nothing to save")
             return
 
-        import common_include as C
+        # import common_include as C
         try:
-            C.create_excel(fileName, listOfInterest, custom_formatter_method)
+            # C.create_excel(fileName, listOfInterest, custom_formatter_method)
+            # Local import avoids circular dependency
+            from base_lib.excel_utils.excel_creator import create_excel
+
+            # Existing processing
+            create_excel(fileName, listOfInterest, custom_formatter_method)
         except:
             bell()
             print("------------------------------------------------")

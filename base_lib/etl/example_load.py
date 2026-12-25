@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import common_include as C
+from base_lib.common.std import dataclass
+from base_lib.core.base_classes import BaseObject
 from base_lib.etl.base_load import DataFrameLoad, CSVLoad
 
 
-@C.dataclass
-class Trade(C.BaseObject):
+@dataclass
+class Trade(BaseObject):
     TradeId: int
     CustomerId: int
     Amount: float
@@ -19,8 +20,8 @@ class Trade(C.BaseObject):
         )
 
 
-@C.dataclass
-class Trade1(C.BaseObject):
+@dataclass
+class Trade1(BaseObject):
     TradeId: int = None
     CustomerId: int = None
     Amount: float = None
@@ -33,7 +34,7 @@ trades_df = pd.DataFrame({
     "Amount": [1000.0, 2500.0, None],
 })
 
-load = C.DataFrameLoad(
+load = DataFrameLoad(
     Name="Trades12",
     LoadType="main",
     SourceDf=trades_df,
@@ -41,7 +42,7 @@ load = C.DataFrameLoad(
     TargetClass=Trade1,
 )
 
-load_csv = C.CSVLoad(
+load_csv = CSVLoad(
     Name="Trades",
     FilePath="trades.csv",
     LoadType="main",
@@ -63,6 +64,9 @@ def run_load(load):
     print("\nErrors:")
     for err in result.Errors:
         print(err)
+    return
 
-run_load(load=load)
-run_load(load=load_csv)
+# Run the demo only when explicitly launched, not when imported.
+if __name__ == '__main__':
+    run_load(load=load)
+    run_load(load=load_csv)

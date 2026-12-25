@@ -297,7 +297,6 @@ def create_excel(
 if __name__ == "__main__":
     # Example usage
     import pandas as pd
-    import common_include as C
     # A = [1, 2]
     # a = A.sort()
 
@@ -320,7 +319,7 @@ if __name__ == "__main__":
         excel.custom_RYG_formatter(df, sheet_name, ryg)
         return
 
-    x = C.create_excel(
+    x = create_excel(
         r"C:\tmp\report41.xlsx",
         df_dict,
         custom_formatter_method=my_custom_formatter,
