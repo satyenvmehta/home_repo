@@ -26,7 +26,7 @@ class ExcelCreator(ExcelFileBase):
             excel.add_sheet("Summary", df_summary)
             excel.fill_row_for_df("Summary", 1, df_summary, FillColor.YELLOW)
             excel.border_all_sheets()
-            # file finalized when 'with' block exits OR when excel.save() is called
+            # file finalized when the with-block exits; do not call save() inside it
     """
     writer: pd.ExcelWriter | None = None
 
@@ -70,8 +70,9 @@ class ExcelCreator(ExcelFileBase):
     # ----------------------------
     def fill_cell(self, sheet: str, cell: str, color: FillColor) -> None:
         ws = self.get_sheet(sheet)
-        r, c = self.cell_to_rc(cell)
-        ws.write(r, c, "", self._fmt_fill(color))
+        # Apply the fill without rewriting the cell value or its number format.
+        ws.conditional_format(cell, {"type": "formula", "criteria": "=TRUE",
+                                     "format": self._fmt_fill(color)})
         return
 
     def fill_range(self, sheet: str, cell_range: str, color: FillColor) -> None:
@@ -96,47 +97,28 @@ class ExcelCreator(ExcelFileBase):
         Data-aware header fill: colors only the DataFrame's actual columns.
         """
         last_col = df.shape[1]
+        if last_col == 0:
+            return
         rng = f"A{row}:{self.col_letter(last_col)}{row}"
         self.fill_range(sheet, rng, color)
         return
-    #
-    # def conditional_format(self, sheet: str, cell_range: str, condition: Condition) -> None:
-    #     ws = self.get_sheet(sheet)
-    #     fmt = self._fmt_fill(condition.color)
-    #     if condition.op == ConditionOp.BETWEEN:
-    #         low, high = condition.value
-    #         ws.conditional_format(cell_range, {
-    #             "type": "cell",
-    #             "criteria": "between",
-    #             "minimum": low,
-    #             "maximum": high,
-    #             "format": fmt
-    #         })
-    #     elif condition.op == ConditionOp.CONTAINS:
-    #         ws.conditional_format(cell_range, {
-    #             "type": "text",
-    #             "criteria": "containing",
-    #             "value": condition.value,
-    #             "format": fmt
-    #         })
-    #     else:
-    #         ws.conditional_format(cell_range, {
-    #             "type": "cell",
-    #             "criteria": condition.op.value,
-    #             "value": condition.value,
-    #             "format": fmt
-    #         })
-    #     return
-
     def condition_format_row(self, sheet, df, row_id, condition):
+        """Apply a condition to each cell in the requested data-width row."""
         max_col = df.shape[1]
-        print("max_col: ", max_col)
-        cell_range = rf"A{row_id}:{max_col}{row_id}"
+        if max_col == 0:
+            return
+        last_col = self.col_letter(max_col)
+        cell_range = f"A{row_id}:{last_col}{row_id}"
         self.conditional_format(sheet, cell_range, condition)
         return
+
     def condition_format_col(self, sheet, df, col_name, condition):
-        col_id = df.columns.get_loc(col_name) + 1
-        cell_range = rf"{col_id}:{col_id}"
+        """Apply a condition to a named column's data rows, not its header."""
+        col_num = df.columns.get_loc(col_name) + 1
+        if len(df) == 0:
+            return
+        col_id = self.col_letter(col_num)
+        cell_range = self.get_col_range(df, col_id)
         self.conditional_format(sheet, cell_range, condition)
         return
 
@@ -160,8 +142,7 @@ class ExcelCreator(ExcelFileBase):
         return
 
     def save(self) -> None:
-        # If you used a `with pd.ExcelWriter(...) as writer`, the writer closes automatically.
-        # Calling save() is fine too.
+        # Use only for standalone creation; a writer context closes itself.
         self.writer.close()
         return
 
@@ -209,6 +190,7 @@ class ExcelCreator(ExcelFileBase):
         rng = f"A1:{last_col}{nrows}"
 
         ws.autofilter(rng)
+        return
 
     def auto_col_width_for_df(self, sheet: str, df, *, min_width: int = 5, max_width: int = 15):
         """
@@ -223,7 +205,7 @@ class ExcelCreator(ExcelFileBase):
 
             # sample the column as strings (fast enough for typical report sizes)
             # if your DF is huge, consider sampling: df[col_name].head(200)
-            col_series = df[col_name].astype(str).fillna("")
+            col_series = df.iloc[:, i].astype(str).fillna("")
             max_len = col_series.map(len).max() if len(col_series) else 0
 
             best = max(best, int(max_len))
@@ -232,6 +214,8 @@ class ExcelCreator(ExcelFileBase):
         return
 
     def common_formatting_for_sheet(self, sheet_name,  df):
+        if df.shape[1] == 0:
+            return
         self.fill_row_for_df(sheet_name, 1, df, FillColor.YELLOW)
         self.fill_first_col_for_df(sheet_name, df, FillColor.BLUE)
         self.freeze_panes(sheet_name, row=1, col=1)
@@ -276,7 +260,9 @@ def create_excel(
       - first column color (data-aware, optional)
       - borders on used range for all sheets (optional)
       - freeze header + first column (optional)
-    Then calls custom_formatter_method(excel, df_dict, sheet_name) if provided.
+    Calls custom_formatter_method(excel, df, sheet_name) for each sheet created.
+    Empty DataFrames are skipped, including their formatter callbacks.
+    The workbook is finalized once, after all sheets and borders are processed.
 
     Returns Path(file_name).
     """
@@ -294,9 +280,11 @@ def create_excel(
             else:
                 df = dobj
             print("     sheet: ", sheet_name)
-            if len(df) > 0:
-                excel.add_sheet(sheet_name, df)
-            # 2) App-specific formatting
+            if len(df) == 0:
+                # No worksheet was created; a formatter must not look it up.
+                continue
+            excel.add_sheet(sheet_name, df)
+            # 2) App-specific formatting (worksheet now exists)
             if custom_formatter_method is not None:
                 custom_formatter_method(excel, df, sheet_name)
 

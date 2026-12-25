@@ -161,10 +161,6 @@ class ExcelFileBase(ABC):
         ...
 
     @abstractmethod
-    def conditional_format(self, sheet: str, cell_range: str, condition: Condition) -> None:
-        ...
-
-    @abstractmethod
     def border_used_range(self, sheet: str) -> None:
         """
         Apply thin borders to A1:MaxColMaxRow where 'used range' is defined
@@ -177,6 +173,7 @@ class ExcelFileBase(ABC):
     def border_all_sheets(self) -> None:
         for name in self.list_sheets():
             self.border_used_range(name)
+        return
 
     @abstractmethod
     def save(self) -> None:
@@ -223,41 +220,55 @@ class ExcelFileBase(ABC):
         return
 
 
+    @staticmethod
+    def _condition_formula(cell_range: str, condition: Condition) -> str:
+        """Build a relative Excel formula shared by both workbook engines.
+
+        SEARCH preserves the existing case-insensitive wildcard matching.
+        Excel string literals escape embedded quotes by doubling them.
+        """
+        first_cell = cell_range.split(":")[0]
+        value = str(condition.value).replace('"', '""')
+        if condition.op == ConditionOp.CONTAINS:
+            formula = f'ISNUMBER(SEARCH("{value}",{first_cell}))'
+        elif condition.op == ConditionOp.NOT_CONTAINS:
+            formula = f'ISERROR(SEARCH("{value}",{first_cell}))'
+        elif condition.op == ConditionOp.REGEX:
+            # Requires an Excel version that supports REGEXTEST.
+            formula = f'_xlfn.REGEXTEST({first_cell},"{value}")'
+        else:
+            raise ValueError(f"Not a formula condition: {condition.op}")
+        return formula
+
     def conditional_format(self, sheet: str, cell_range: str, condition: Condition) -> None:
+        """Apply a condition using the xlsxwriter backend (ExcelCreator).
+
+        ExcelUpdater overrides this method for openpyxl.
+        """
         ws = self.get_sheet(sheet)
         fmt = self._fmt_fill(condition.color, condition.font)
         if condition.op == ConditionOp.BETWEEN:
             low, high = condition.value
-            ws.conditional_format(cell_range, {
+            options = {
                 "type": "cell",
                 "criteria": "between",
                 "minimum": low,
                 "maximum": high,
-                "format": fmt
-            })
-        elif condition.op == ConditionOp.REGEX:
-            # Excel 365 with REGEXTEST support
-            first_cell = cell_range.split(":")[0]
-            ws.conditional_format(cell_range, {
-                "type": "formula",
-                "criteria": f'=REGEXTEST({first_cell},"{condition.value}")',
-                "format": fmt
-            })
-        elif condition.op == ConditionOp.CONTAINS:
-            ws.conditional_format(cell_range, {
-                "type": "text",
-                "criteria": "containing",
-                "value": condition.value,
-                "format": fmt
-            })
+                "format": fmt,
+            }
+        elif condition.op in (ConditionOp.CONTAINS, ConditionOp.NOT_CONTAINS, ConditionOp.REGEX):
+            formula = self._condition_formula(cell_range, condition)
+            options = {"type": "formula", "criteria": f"={formula}", "format": fmt}
         else:
-            ws.conditional_format(cell_range, {
+            options = {
                 "type": "cell",
                 "criteria": condition.op.value,
                 "value": condition.value,
-                "format": fmt
-            })
+                "format": fmt,
+            }
+        ws.conditional_format(cell_range, options)
         return
+
     def bs_formatter(self, df, sheet_name, col_id: str):
         bs_range = self.get_col_range(df, col_id)
 
@@ -378,30 +389,18 @@ class ExcelFileBase(ABC):
     # ----------------------------
     # Format helpers
     # ----------------------------
-    def _fmt_fill(self, color: FillColor, font : FileFont=FileFont.NORMAL):
+    def _fmt_fill(self, color: FillColor, font: FileFont = FileFont.NORMAL):
+        """Cache xlsxwriter formats by fill color and requested font style."""
         key = f"fill:{color.value}:{str(font)}"
         if key not in self._formats:
-            if font is FileFont.NORMAL:
-                self._formats[key] = self.workbook.add_format({"bg_color": f"#{color.value}"})
-                return self._formats[key]
-            font_value = font in (FileFont.BOLD, FileFont.BOLD_ITALIC)
-            if font_value:
-                self._formats[key] = self.workbook.add_format({"bg_color": f"#{color.value}", "bold": True})
-                return self._formats[key]
-            # font_value = font in (FileFont.ITALIC, FileFont.BOLD_ITALIC)
-            # if
-
-            # self._formats[key] = self.workbook.add_format({"bg_color": f"#{color.value}", "bold": font_value})
-
-            self._formats[key] = self.workbook.add_format(
-                                                {
-                                                "bg_color": f"#{color.value}",
-                                                # "bold": font_valie,
-                                                # "bold": Condition.font in (FileFont.BOLD, FileFont.BOLD_ITALIC),
-                                                # "italic": Condition.font in (FileFont.ITALIC, FileFont.BOLD_ITALIC)
-                                                }
-                                                )
-        return self._formats[key]
+            properties = {"bg_color": f"#{color.value}"}
+            if font in (FileFont.BOLD, FileFont.BOLD_ITALIC):
+                properties["bold"] = True
+            if font in (FileFont.ITALIC, FileFont.BOLD_ITALIC):
+                properties["italic"] = True
+            self._formats[key] = self.workbook.add_format(properties)
+        fmt = self._formats[key]
+        return fmt
 
 # =========  Examples  ============
 def apply_formatter(excel, df, sheet_name):
