@@ -7,14 +7,14 @@ and conversion methods without changing the overall loading workflow.
 from __future__ import annotations
 
 from base_lib.common.std import (
-    ABC, abstractmethod, MISSING, dataclass, field, fields, Any, Optional,
+    ABC, abstractmethod, MISSING, dataclass, field, fields, Any, Callable, Optional,
 )
 from inspect import Parameter, signature
 
 import pandas as pd
 
-from base_lib.core.base_classes import is_missing
-from base_lib.etl.base_etl import BaseETLObject, LoadResult
+from base_lib.core.base_classes import BaseObject, BaseString, BaseInt, is_missing
+from base_lib.etl.base_etl import BaseETLObject, LoadResult, CollectionLoadResult
 
 
 @dataclass
@@ -33,6 +33,8 @@ class BaseLoad(BaseETLObject, ABC):
     ClearObjectListOnRun: bool = field(default=False, kw_only=True)
     UseDataclassDefaults: bool = field(default=False, kw_only=True)
     RejectDuplicateColumns: bool = field(default=False, kw_only=True)
+    # A class constructor or factory accepting the validated list of records.
+    CollectionFactory: Optional[Callable[[list], Any]] = field(default=None, kw_only=True)
 
     def run(self) -> LoadResult:
         """Execute the existing load stages and return their result.
@@ -40,7 +42,10 @@ class BaseLoad(BaseETLObject, ABC):
         By default unexpected exceptions propagate, as in the original loader.
         Enable CaptureExceptions to return those errors in LoadResult instead.
         """
-        result = LoadResult(Name=self.Name, LoadType=self.LoadType)
+        if self.CollectionFactory is not None:
+            result = CollectionLoadResult(Name=self.Name, LoadType=self.LoadType)
+        else:
+            result = LoadResult(Name=self.Name, LoadType=self.LoadType)
 
         # Some existing callers intentionally keep the last successful objects.
         if self.ClearObjectListOnRun:
@@ -49,6 +54,12 @@ class BaseLoad(BaseETLObject, ABC):
         step = "load_raw"
 
         try:
+            if self.CollectionFactory is not None:
+                step = "validate_configuration"
+                if self.TargetClass is None or not callable(self.CollectionFactory):
+                    raise ValueError(f"{self.Name}: CollectionFactory requires TargetClass and a callable factory")
+
+            step = "load_raw"
             raw_data = self.load_raw()
             result.RawData = raw_data
 
@@ -82,6 +93,14 @@ class BaseLoad(BaseETLObject, ABC):
                 if result.HasErrors:
                     return result
 
+                # Publish neither a new list nor a collection until both are ready.
+                if self.CollectionFactory is not None:
+                    step = "create_collection"
+                    output_object = self.create_collection(object_list=object_list)
+                    if output_object is None:
+                        raise ValueError(f"{self.Name}: CollectionFactory returned None")
+                    result.OutputObject = output_object
+
                 self.ObjectList = object_list
                 result.ObjectList = object_list
 
@@ -97,6 +116,16 @@ class BaseLoad(BaseETLObject, ABC):
             result.add_error(step, message, invalidate=True)
 
         return result
+
+    def create_collection(self, object_list: list) -> Any:
+        """Construct the application collection without re-reading the source.
+
+        Pass a shallow copy so sorting/filtering the collection's list does not
+        change ObjectList. Individual record objects retain their identity.
+        """
+        records = list(object_list)
+        output_object = self.CollectionFactory(records)
+        return output_object
 
     @abstractmethod
     def load_raw(self) -> Any:
@@ -393,9 +422,22 @@ class ExcelLoad(BaseLoad):
 
 
 def main():
-    """Offline ExcelLoad example using a temporary synthetic workbook."""
+    """Offline typed ExcelLoad example using a temporary synthetic workbook."""
     from pathlib import Path
     from tempfile import TemporaryDirectory
+    from base_lib.core.base_container_classes import BaseList
+
+    @dataclass
+    class Trade(BaseObject):
+        Symbol: BaseString
+        Quantity: BaseInt
+
+    class Trades(BaseList):
+        @classmethod
+        def from_records(cls, records):
+            result = cls()
+            result.setBase(records)
+            return result
 
     with TemporaryDirectory() as directory:
         path = Path(directory) / "example.xlsx"
@@ -408,10 +450,14 @@ def main():
             SheetName="Examples",
             RequiredColumns=["Symbol", "Quantity"],
             ReadExcelKwargs={"dtype": object, "keep_default_na": False},
+            TargetClass=Trade,
+            CollectionFactory=Trades.from_records,
         )
         result = loader.run()
         print("ExcelLoad success:", result.IsSuccess)
         print("Loaded symbols:", result.PreparedData["Symbol"].tolist())
+        trades = result.OutputObject
+        print("Trade collection size:", trades.size())
     return
 
 

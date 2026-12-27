@@ -5,7 +5,7 @@ DataFrame loaders build on these dataclasses in base_load.py.
 """
 
 import pathlib
-from base_lib.common.std import dataclass, field, datetime, Any, Optional
+from base_lib.common.std import dataclass, field, datetime, Any, ClassVar, Optional
 
 import pandas as pd
 
@@ -67,6 +67,8 @@ class LoadResult(BaseETLObject):
     RowCount: int = 0
     IsValid: bool = False
     Errors: list = field(default_factory=list)
+    # Keep the original dataclass field schema unchanged for legacy consumers.
+    OutputObject: ClassVar[Any] = None
 
     def add_error(self, step: str, message: str, invalidate: bool = False) -> None:
         """Record an error; optionally mark the result invalid immediately."""
@@ -87,6 +89,13 @@ class LoadResult(BaseETLObject):
         """Success requires valid data and no recorded errors."""
         result = self.IsValid and not self.HasErrors
         return result
+
+
+@dataclass
+class CollectionLoadResult(LoadResult):
+    """Opt-in result carrying a domain collection as a real dataclass field."""
+
+    OutputObject: Any = field(default=None, kw_only=True)
 
 
 @dataclass
@@ -160,6 +169,8 @@ class ETLContext(BaseETLObject):
     ExtractData: dict = field(default_factory=dict)
 
     TransformedData: Optional[pd.DataFrame] = None
+    RefOutputObjects: dict = field(default_factory=dict, kw_only=True)
+    MainOutputObjects: dict = field(default_factory=dict, kw_only=True)
 
     def get_ref_data(self, name: str) -> pd.DataFrame:
         if name not in self.RefData:
@@ -197,6 +208,14 @@ class ETLContext(BaseETLObject):
         result = self.ExtractData[name]
         return result
 
+    def get_ref_output(self, name: str) -> Any:
+        output = self.RefOutputObjects[name]
+        return output
+
+    def get_main_output(self, name: str) -> Any:
+        output = self.MainOutputObjects[name]
+        return output
+
     def reset(self) -> None:
         """Explicitly clear all data before a fresh run."""
         # Clear in place to preserve the identity of each existing dictionary.
@@ -204,6 +223,8 @@ class ETLContext(BaseETLObject):
         self.MainData.clear()
         self.RefObjects.clear()
         self.MainObjects.clear()
+        self.RefOutputObjects.clear()
+        self.MainOutputObjects.clear()
         self.DerivedData.clear()
         self.ExtractData.clear()
         self.TransformedData = None

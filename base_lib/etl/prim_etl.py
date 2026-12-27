@@ -138,6 +138,8 @@ class ETLContext:
     derived_data: Dict[str, pd.DataFrame] = field(default_factory=dict)
     transformed_data: Optional[pd.DataFrame] = None
     extract_data: Dict[str, Any] = field(default_factory=dict)
+    ref_output_objects: Dict[str, Any] = field(default_factory=dict, kw_only=True)
+    main_output_objects: Dict[str, Any] = field(default_factory=dict, kw_only=True)
 
     def get_ref(self, name: str) -> pd.DataFrame:
         if name not in self.ref_data:
@@ -157,12 +159,22 @@ class ETLContext:
         df = self.derived_data[name]
         return df
 
+    def get_ref_output(self, name: str) -> Any:
+        output = self.ref_output_objects[name]
+        return output
+
+    def get_main_output(self, name: str) -> Any:
+        output = self.main_output_objects[name]
+        return output
+
     def reset(self) -> None:
         """Explicitly clear the shared context before a fresh pipeline run."""
         self.ref_data.clear()
         self.main_data.clear()
         self.ref_objects.clear()
         self.main_objects.clear()
+        self.ref_output_objects.clear()
+        self.main_output_objects.clear()
         self.derived_data.clear()
         self.extract_data.clear()
         self.transformed_data = None
@@ -415,35 +427,24 @@ class BaseETL:
         self.report = ETLReport(etl_name=self.name)
         return
 
-    def _add_load(self, load, load_type, target_dict):
-
+    def add_ref_load(self, load: Union[BaseLoad, FoundationLoad]) -> None:
         if isinstance(load, FoundationLoad):
-            load.LoadType = load_type
+            load.LoadType = "ref"
             name = load.Name
         else:
-            load.load_type = load_type
+            load.load_type = "ref"
             name = load.name
-
-        target_dict[name] = load
-
+        self.ref_loads[name] = load
         return
-
-    def add_ref_load(self, load: Union[BaseLoad, FoundationLoad]) -> None:
-        self._add_load(
-            load=load,
-            load_type="ref",
-            target_dict=self.ref_loads
-        )
-        return
-
 
     def add_main_load(self, load: Union[BaseLoad, FoundationLoad]) -> None:
-        self._add_load(
-            load=load,
-            load_type="main",
-            target_dict=self.main_loads
-        )
-
+        if isinstance(load, FoundationLoad):
+            load.LoadType = "main"
+            name = load.Name
+        else:
+            load.load_type = "main"
+            name = load.name
+        self.main_loads[name] = load
         return
 
     def set_transformer(self, transformer: BaseTransform) -> None:
@@ -540,10 +541,12 @@ class BaseETL:
                     prepared_data = result.PreparedData
                     row_count = result.RowCount
                     objects = result.ObjectList
+                    output_object = result.OutputObject
                 else:
                     prepared_data = result.prepared_data
                     row_count = result.row_count
                     objects = None
+                    output_object = None
                     if getattr(load_obj, "target_class", None):
                         objects = getattr(load_obj, "object_list", None)
 
@@ -557,6 +560,17 @@ class BaseETL:
                         else self.context.main_objects
                     )
                     target_objects[load_name] = objects
+
+                # Keep application collections independent from existing list
+                # and DataFrame stores. Falsey collections are valid outputs.
+                target_outputs = (
+                    self.context.ref_output_objects if group_name == "reference_loads"
+                    else self.context.main_output_objects
+                )
+                if output_object is not None:
+                    target_outputs[load_name] = output_object
+                else:
+                    target_outputs.pop(load_name, None)
 
                 audit.complete(status="SUCCESS", row_count=row_count)
 

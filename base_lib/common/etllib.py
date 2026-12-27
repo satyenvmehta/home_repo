@@ -5,13 +5,13 @@ generations intentionally keep their own result/loader classes.
 """
 
 from base_lib.etl.base_etl import (
-    BaseETLObject, ETLError, FilePath, LoadResult, TransformResult,
+    BaseETLObject, ETLError, FilePath, LoadResult, CollectionLoadResult, TransformResult,
     ExtractResult, ETLContext, StepAudit, ETLReport,
 )
 from base_lib.etl.base_load import BaseLoad, CSVLoad, DataFrameLoad, ExcelLoad
 
 __all__ = [
-    "BaseETLObject", "ETLError", "FilePath", "LoadResult", "TransformResult",
+    "BaseETLObject", "ETLError", "FilePath", "LoadResult", "CollectionLoadResult", "TransformResult",
     "ExtractResult", "ETLContext", "StepAudit", "ETLReport",
     "BaseLoad", "CSVLoad", "DataFrameLoad", "ExcelLoad",
 ]
