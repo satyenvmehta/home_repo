@@ -1,41 +1,39 @@
-"""ETL coordination with the original snake_case API and Phase 4A/4B support."""
+"""Compatibility layer for the original snake_case ETL API.
 
+New code should import from base_lib.etl. Legacy dataclass field names,
+constructor order, result validity behavior and audit columns are preserved.
+The old loading hooks stay here for subclasses relying on their exact contract.
+"""
 from __future__ import annotations
 
 from base_lib.common.std import (
     ABC, abstractmethod, dataclass, field, datetime, Any, ClassVar, Dict, List, Optional,
-    Union,
 )
-
 import pandas as pd
-
-from base_lib.etl.base_etl import (
-    ETLError as FoundationETLError,
-    LoadResult as FoundationLoadResult,
-    TransformResult as FoundationTransformResult,
-    ExtractResult as FoundationExtractResult,
+from base_lib.etl.etl_models import (
+    ETLError as FoundationETLError, LoadResult as FoundationLoadResult,
+    TransformResult as FoundationTransformResult, ExtractResult as FoundationExtractResult,
+    _alias, _ErrorBehavior, _ResultBehavior, _ContextBehavior, _AuditBehavior, _ReportBehavior,
 )
-from base_lib.etl.base_load import BaseLoad as FoundationLoad
+from base_lib.etl.base_load import BaseLoad as FoundationLoad, _prepare_dataframe
+from base_lib.etl.base_transform import BaseTransform
+from base_lib.etl.base_extract import BaseExtract
+from base_lib.etl.base_etl import BaseETL as CanonicalBaseETL
 
-
-# ============================================================
-# Common Models
-# ============================================================
 
 @dataclass
-class ETLError:
+class ETLError(_ErrorBehavior):
     """Legacy snake_case ETL error record."""
 
     step: str
     message: str
 
-    def __str__(self) -> str:
-        result = f"[{self.step}] {self.message}"
-        return result
+    Step = _alias("step")
+    Message = _alias("message")
 
 
 @dataclass
-class StepAudit:
+class StepAudit(_AuditBehavior):
     """Timing and status for one pipeline step."""
 
     step_name: str
@@ -45,24 +43,16 @@ class StepAudit:
     row_count: int = 0
     details: Dict[str, Any] = field(default_factory=dict)
 
-    def complete(self, status: str = "SUCCESS", row_count: int = 0, **kwargs) -> None:
-        self.end_ts = datetime.now(self.start_ts.tzinfo)
-        self.status = status
-        self.row_count = row_count
-        self.details.update(kwargs)
-        return
-
-    @property
-    def duration_seconds(self) -> Optional[float]:
-        result = None
-        if self.end_ts is not None:
-            elapsed = self.end_ts - self.start_ts
-            result = elapsed.total_seconds()
-        return result
+    StepName = _alias("step_name")
+    StartTs = _alias("start_ts")
+    EndTs = _alias("end_ts")
+    Status = _alias("status")
+    RowCount = _alias("row_count")
+    Details = _alias("details")
 
 
 @dataclass
-class LoadResult:
+class LoadResult(_ResultBehavior):
     """Legacy load result; the coordinator also accepts the 4A result."""
 
     name: str
@@ -73,19 +63,13 @@ class LoadResult:
     is_valid: bool = False
     errors: List[ETLError] = field(default_factory=list)
 
-    def add_error(self, step: str, message: str) -> None:
-        error = ETLError(step=step, message=message)
-        self.errors.append(error)
-        return
-
-    @property
-    def has_errors(self) -> bool:
-        result = len(self.errors) > 0
-        return result
+    Errors = _alias("errors")
+    IsValid = _alias("is_valid")
+    _error_type = ETLError
 
 
 @dataclass
-class TransformResult:
+class TransformResult(_ResultBehavior):
     """Legacy transform result; the coordinator also accepts the 4A result."""
 
     name: str
@@ -94,19 +78,13 @@ class TransformResult:
     is_valid: bool = False
     errors: List[ETLError] = field(default_factory=list)
 
-    def add_error(self, step: str, message: str) -> None:
-        error = ETLError(step=step, message=message)
-        self.errors.append(error)
-        return
-
-    @property
-    def has_errors(self) -> bool:
-        result = len(self.errors) > 0
-        return result
+    Errors = _alias("errors")
+    IsValid = _alias("is_valid")
+    _error_type = ETLError
 
 
 @dataclass
-class ExtractResult:
+class ExtractResult(_ResultBehavior):
     """Legacy extract result; the coordinator also accepts the 4A result."""
 
     name: str
@@ -114,19 +92,13 @@ class ExtractResult:
     is_valid: bool = False
     errors: List[ETLError] = field(default_factory=list)
 
-    def add_error(self, step: str, message: str) -> None:
-        error = ETLError(step=step, message=message)
-        self.errors.append(error)
-        return
-
-    @property
-    def has_errors(self) -> bool:
-        result = len(self.errors) > 0
-        return result
+    Errors = _alias("errors")
+    IsValid = _alias("is_valid")
+    _error_type = ETLError
 
 
 @dataclass
-class ETLContext:
+class ETLContext(_ContextBehavior):
     """Shared pipeline state with the original snake_case interface."""
 
     ref_data: Dict[str, pd.DataFrame] = field(default_factory=dict)
@@ -141,102 +113,43 @@ class ETLContext:
     ref_output_objects: Dict[str, Any] = field(default_factory=dict, kw_only=True)
     main_output_objects: Dict[str, Any] = field(default_factory=dict, kw_only=True)
 
-    def get_ref(self, name: str) -> pd.DataFrame:
-        if name not in self.ref_data:
-            raise KeyError(f"Reference data '{name}' not found")
-        df = self.ref_data[name]
-        return df
-
-    def get_main(self, name: str) -> pd.DataFrame:
-        if name not in self.main_data:
-            raise KeyError(f"Main data '{name}' not found")
-        df = self.main_data[name]
-        return df
-
-    def get_derived(self, name: str) -> pd.DataFrame:
-        if name not in self.derived_data:
-            raise KeyError(f"Derived data '{name}' not found")
-        df = self.derived_data[name]
-        return df
-
-    def get_ref_output(self, name: str) -> Any:
-        output = self.ref_output_objects[name]
-        return output
-
-    def get_main_output(self, name: str) -> Any:
-        output = self.main_output_objects[name]
-        return output
-
-    def reset(self) -> None:
-        """Explicitly clear the shared context before a fresh pipeline run."""
-        self.ref_data.clear()
-        self.main_data.clear()
-        self.ref_objects.clear()
-        self.main_objects.clear()
-        self.ref_output_objects.clear()
-        self.main_output_objects.clear()
-        self.derived_data.clear()
-        self.extract_data.clear()
-        self.transformed_data = None
-        return
+    RefData = _alias("ref_data")
+    MainData = _alias("main_data")
+    RefObjects = _alias("ref_objects")
+    MainObjects = _alias("main_objects")
+    DerivedData = _alias("derived_data")
+    ExtractData = _alias("extract_data")
+    TransformedData = _alias("transformed_data")
+    RefOutputObjects = _alias("ref_output_objects")
+    MainOutputObjects = _alias("main_output_objects")
 
 
 @dataclass
-class ETLReport:
+class ETLReport(_ReportBehavior):
     """Execution report with optional strict completion checks."""
 
     etl_name: str
     audits: List[StepAudit] = field(default_factory=list)
     errors: List[ETLError] = field(default_factory=list)
 
-    def add_audit(self, audit: StepAudit) -> None:
-        self.audits.append(audit)
-        return
-
-    def add_error(self, step: str, message: str) -> None:
-        error = ETLError(step=step, message=message)
-        self.errors.append(error)
-        return
+    EtlName = _alias("etl_name")
+    Audits = _alias("audits")
+    Errors = _alias("errors")
+    _error_type = ETLError
 
     @property
     def is_success(self) -> bool:
-        """Preserve the original no-errors success check."""
-        result = len(self.errors) == 0
-        return result
-
-    def is_successful(self, strict: bool = False) -> bool:
-        """Optionally require completed, successful audits in addition to no errors."""
-        result = self.is_success
-        if strict:
-            result = result and bool(self.audits) and all(
-                audit.status == "SUCCESS" and audit.end_ts is not None
-                for audit in self.audits
-            )
+        result = self.IsSuccess
         return result
 
     def to_audit_df(self) -> pd.DataFrame:
-        """Return a tabular audit report using the original snake_case names."""
-        columns = ["step_name", "start_ts", "end_ts", "status",
-                   "row_count", "duration_seconds", "details"]
-        rows = []
-        for audit in self.audits:
-            row = {
-                "step_name": audit.step_name,
-                "start_ts": audit.start_ts,
-                "end_ts": audit.end_ts,
-                "status": audit.status,
-                "row_count": audit.row_count,
-                "duration_seconds": audit.duration_seconds,
-                "details": audit.details.copy(),
-            }
-            rows.append(row)
-        df = pd.DataFrame.from_records(rows, columns=columns)
+        df = super().to_audit_df()
+        df = df.rename(columns={"StepName": "step_name", "StartTs": "start_ts",
+                                "EndTs": "end_ts", "Status": "status",
+                                "RowCount": "row_count", "DurationSeconds": "duration_seconds",
+                                "Details": "details"})
         return df
 
-
-# ============================================================
-# BaseLoad
-# ============================================================
 
 @dataclass
 class BaseLoad(ABC):
@@ -355,8 +268,7 @@ class DataFrameLoad(BaseLoad):
         return df
 
     def create_prepared(self, raw_data: Any) -> pd.DataFrame:
-        df = raw_data.copy()
-        df.columns = [str(col).strip() for col in df.columns]
+        df = _prepare_dataframe(raw_data)
         return df
 
 
@@ -372,283 +284,22 @@ class CSVLoad(BaseLoad):
         return df
 
     def create_prepared(self, raw_data: Any) -> pd.DataFrame:
-        df = raw_data.copy()
-        df.columns = [str(col).strip() for col in df.columns]
+        df = _prepare_dataframe(raw_data)
         return df
 
 
-
-# ============================================================
-# BaseETL
-# ============================================================
-
 @dataclass
-class BaseTransform(ABC):
-    """Contract for application-specific transformations."""
+class BaseETL(CanonicalBaseETL):
+    """Use the one coordinator with legacy context/report/audit field names."""
 
-    name: str
-
-    @abstractmethod
-    def run(self, context: ETLContext) -> Union[TransformResult, FoundationTransformResult]:
-        raise NotImplementedError
-
-
-@dataclass
-class BaseExtract(ABC):
-    """Contract for application-specific output delivery."""
-
-    name: str
-
-    @abstractmethod
-    def run(self, context: ETLContext) -> Union[ExtractResult, FoundationExtractResult]:
-        raise NotImplementedError
-
-
-@dataclass
-class BaseETL:
-    """Coordinate reference loads, main loads, transformation and extraction."""
-
-    name: str
-    ref_loads: Dict[str, Union[BaseLoad, FoundationLoad]] = field(default_factory=dict)
-    main_loads: Dict[str, Union[BaseLoad, FoundationLoad]] = field(default_factory=dict)
     context: ETLContext = field(default_factory=ETLContext)
     report: ETLReport = field(init=False)
+    _report_type: ClassVar[type] = ETLReport
+    _audit_type: ClassVar[type] = StepAudit
 
-    # Legacy applications may assign these directly or define them on subclasses.
-    # ClassVar defaults avoid changing the original dataclass constructor.
-    transformer: ClassVar[Optional[BaseTransform]] = None
-    extractor: ClassVar[Optional[BaseExtract]] = None
 
-    # Keyword-only run options preserve the existing positional constructor.
-    reset_on_run: bool = field(default=False, kw_only=True)
-    raise_on_error: bool = field(default=True, kw_only=True)
-
-    def __post_init__(self) -> None:
-        self.report = ETLReport(etl_name=self.name)
-        return
-
-    def add_ref_load(self, load: Union[BaseLoad, FoundationLoad]) -> None:
-        if isinstance(load, FoundationLoad):
-            load.LoadType = "ref"
-            name = load.Name
-        else:
-            load.load_type = "ref"
-            name = load.name
-        self.ref_loads[name] = load
-        return
-
-    def add_main_load(self, load: Union[BaseLoad, FoundationLoad]) -> None:
-        if isinstance(load, FoundationLoad):
-            load.LoadType = "main"
-            name = load.Name
-        else:
-            load.load_type = "main"
-            name = load.name
-        self.main_loads[name] = load
-        return
-
-    def set_transformer(self, transformer: BaseTransform) -> None:
-        self.transformer = transformer
-        return
-
-    def set_extractor(self, extractor: BaseExtract) -> None:
-        self.extractor = extractor
-        return
-
-    def reset(self) -> None:
-        """Clear run data and report entries, retaining registered components."""
-        self.context.reset()
-        # Keep the report instance so existing references see the fresh state.
-        self.report.audits.clear()
-        self.report.errors.clear()
-        return
-
-    def run(self) -> ETLContext:
-        """Run stages in order; stop on the first failure.
-
-        The legacy default propagates exceptions and retains existing context.
-        Set reset_on_run or raise_on_error=False to opt into different behavior.
-        """
-        step = "reset"
-        error_count = len(self.report.errors)
-
-        try:
-            if self.reset_on_run:
-                self.reset()
-
-            step = "load"
-            error_count = len(self.report.errors)
-            self.run_loads()
-
-            step = "transform"
-            error_count = len(self.report.errors)
-            self.run_transform()
-
-            step = "extract"
-            error_count = len(self.report.errors)
-            self.run_extract()
-        except Exception as ex:
-            # A subclass may override a stage and skip the built-in auditing.
-            if len(self.report.errors) == error_count:
-                self.report.add_error(step, f"{type(ex).__name__}: {ex}")
-            if self.raise_on_error:
-                raise
-
-        result = self.context
-        return result
-
-    def run_loads(self) -> None:
-        self._run_load_group(
-            loads=self.ref_loads, target_dict=self.context.ref_data,
-            group_name="reference_loads"
-        )
-        self._run_load_group(
-            loads=self.main_loads, target_dict=self.context.main_data,
-            group_name="main_loads"
-        )
-        return
-
-    def _record_result_errors(self, errors) -> None:
-        """Copy errors from either the legacy or the 4A result interface."""
-        for error in errors:
-            if isinstance(error, FoundationETLError):
-                self.report.add_error(error.Step, error.Message)
-            else:
-                self.report.add_error(error.step, error.message)
-        return
-
-    def _run_load_group(
-            self,
-            loads: Dict[str, Union[BaseLoad, FoundationLoad]],
-            target_dict: Dict[str, pd.DataFrame],
-            group_name: str
-    ) -> None:
-        for load_name, load_obj in loads.items():
-            audit = StepAudit(step_name=f"{group_name}.{load_name}")
-
-            try:
-                result = load_obj.run()
-
-                foundation_result = isinstance(result, FoundationLoadResult)
-                valid = result.IsSuccess if foundation_result else result.is_valid
-
-                if not valid:
-                    errors = result.Errors if foundation_result else result.errors
-                    self._record_result_errors(errors)
-                    raise ValueError(f"Load failed: {load_name}")
-
-                if foundation_result:
-                    prepared_data = result.PreparedData
-                    row_count = result.RowCount
-                    objects = result.ObjectList
-                    output_object = result.OutputObject
-                else:
-                    prepared_data = result.prepared_data
-                    row_count = result.row_count
-                    objects = None
-                    output_object = None
-                    if getattr(load_obj, "target_class", None):
-                        objects = getattr(load_obj, "object_list", None)
-
-                target_dict[load_name] = prepared_data
-
-                # Use the registered group, rather than a stale load_type,
-                # to decide where the typed objects belong.
-                if objects:
-                    target_objects = (
-                        self.context.ref_objects if group_name == "reference_loads"
-                        else self.context.main_objects
-                    )
-                    target_objects[load_name] = objects
-
-                # Keep application collections independent from existing list
-                # and DataFrame stores. Falsey collections are valid outputs.
-                target_outputs = (
-                    self.context.ref_output_objects if group_name == "reference_loads"
-                    else self.context.main_output_objects
-                )
-                if output_object is not None:
-                    target_outputs[load_name] = output_object
-                else:
-                    target_outputs.pop(load_name, None)
-
-                audit.complete(status="SUCCESS", row_count=row_count)
-
-            except BaseException as ex:
-                audit.complete(status="FAILED")
-                self.report.add_error(group_name, f"{load_name}: {ex}")
-                raise
-            finally:
-                # Exactly one audit per attempted load, including failed loads.
-                self.report.add_audit(audit)
-
-        return
-
-    def run_transform(self) -> None:
-        name = "transform"
-        if self.transformer is not None:
-            name = f"transform.{self.transformer.name}"
-        audit = StepAudit(step_name=name)
-
-        try:
-            if self.transformer is None:
-                raise ValueError("Transformer is not configured")
-
-            result = self.transformer.run(self.context)
-
-            foundation_result = isinstance(result, FoundationTransformResult)
-            valid = result.IsSuccess if foundation_result else result.is_valid
-
-            if not valid:
-                errors = result.Errors if foundation_result else result.errors
-                self._record_result_errors(errors)
-                raise ValueError(f"Transform failed: {self.transformer.name}")
-
-            output = result.OutputData if foundation_result else result.output_data
-            row_count = result.RowCount if foundation_result else result.row_count
-
-            self.context.transformed_data = output
-            audit.complete(status="SUCCESS", row_count=row_count)
-
-        except BaseException as ex:
-            audit.complete(status="FAILED")
-            self.report.add_error("transform", str(ex))
-            raise
-        finally:
-            self.report.add_audit(audit)
-
-        return
-
-    def run_extract(self) -> None:
-        name = "extract"
-        if self.extractor is not None:
-            name = f"extract.{self.extractor.name}"
-        audit = StepAudit(step_name=name)
-
-        try:
-            if self.extractor is None:
-                raise ValueError("Extractor is not configured")
-
-            result = self.extractor.run(self.context)
-
-            foundation_result = isinstance(result, FoundationExtractResult)
-            valid = result.IsSuccess if foundation_result else result.is_valid
-
-            if not valid:
-                errors = result.Errors if foundation_result else result.errors
-                self._record_result_errors(errors)
-                raise ValueError(f"Extract failed: {self.extractor.name}")
-
-            outputs = result.Outputs if foundation_result else result.outputs
-
-            self.context.extract_data.update(outputs)
-            audit.complete(status="SUCCESS", row_count=0)
-
-        except BaseException as ex:
-            audit.complete(status="FAILED")
-            self.report.add_error("extract", str(ex))
-            raise
-        finally:
-            self.report.add_audit(audit)
-
-        return
+__all__ = [
+    "ETLError", "StepAudit", "LoadResult", "TransformResult", "ExtractResult",
+    "ETLContext", "ETLReport", "BaseLoad", "DataFrameLoad", "CSVLoad",
+    "BaseTransform", "BaseExtract", "BaseETL",
+]

@@ -7,14 +7,34 @@ and conversion methods without changing the overall loading workflow.
 from __future__ import annotations
 
 from base_lib.common.std import (
-    ABC, abstractmethod, MISSING, dataclass, field, fields, Any, Callable, Optional,
+    ABC, abstractmethod, MISSING, dataclass, field, fields, Any, Callable, Optional, Path,
 )
 from inspect import Parameter, signature
 
 import pandas as pd
 
 from base_lib.core.base_classes import BaseObject, BaseString, BaseInt, is_missing
-from base_lib.etl.base_etl import BaseETLObject, LoadResult, CollectionLoadResult
+from base_lib.etl.etl_models import BaseETLObject, LoadResult, CollectionLoadResult, FilePath as ETLFilePath
+
+
+def _prepare_dataframe(raw_data: pd.DataFrame) -> pd.DataFrame:
+    """Copy the source and normalize header whitespace for both loader APIs."""
+    df = raw_data.copy()
+    df.columns = [str(col).strip() for col in df.columns]
+    return df
+
+
+def _get_read_source(source: Any) -> Any:
+    """Validate explicit FilePath values; pass existing reader inputs unchanged.
+
+    Pandas also accepts URLs and file-like buffers. Do not reinterpret a
+    plain string or other existing input as a local path automatically.
+    """
+    if isinstance(source, ETLFilePath):
+        result = source.require_file()
+    else:
+        result = source
+    return result
 
 
 @dataclass
@@ -276,8 +296,7 @@ class BaseLoad(BaseETLObject, ABC):
 
     def _prepare_dataframe(self, raw_data: pd.DataFrame) -> pd.DataFrame:
         """Copy the source and strip whitespace from column names."""
-        df = raw_data.copy()
-        df.columns = [str(col).strip() for col in df.columns]
+        df = _prepare_dataframe(raw_data)
         return df
 
 
@@ -310,7 +329,7 @@ def _raw_rows_frame(rows) -> pd.DataFrame:
 class CSVLoad(BaseLoad):
     """Read a CSV using the existing separator and pandas read options."""
 
-    FilePath: str = ""
+    FilePath: str | Path | ETLFilePath = ""
     fld_sep: str = ","
     ReadCsvKwargs: dict = field(default_factory=dict)
     PreserveRawRows: bool = field(default=False, kw_only=True)
@@ -333,7 +352,8 @@ class CSVLoad(BaseLoad):
         if unknown:
             raise ValueError(f"{self.Name}: unsupported raw CSV options: {sorted(unknown)}")
         options.setdefault("strict", True)
-        with open(self.FilePath, "r", encoding=encoding, errors=encoding_errors, newline="") as handle:
+        source = _get_read_source(self.FilePath)
+        with open(source, "r", encoding=encoding, errors=encoding_errors, newline="") as handle:
             rows = csv.reader(handle, **options)
             df = _raw_rows_frame(rows)
         return df
@@ -348,7 +368,8 @@ class CSVLoad(BaseLoad):
         if self.PreserveRawRows:
             df = self._read_original_rows(read_kwargs)
         else:
-            df = pd.read_csv(self.FilePath, **read_kwargs)
+            source = _get_read_source(self.FilePath)
+            df = pd.read_csv(source, **read_kwargs)
         return df
 
     def create_prepared(self, raw_data: Any) -> pd.DataFrame:
@@ -365,7 +386,7 @@ class ExcelLoad(BaseLoad):
     override the convenience setting without mutating the caller's dict.
     """
 
-    FilePath: str = ""
+    FilePath: str | Path | ETLFilePath = ""
     SheetName: str | int = 0
     ReadExcelKwargs: dict = field(default_factory=dict)
     PreserveRawRows: bool = field(default=False, kw_only=True)
@@ -382,7 +403,8 @@ class ExcelLoad(BaseLoad):
             raise ValueError(
                 f"{self.Name}: raw Excel mode supports one sheet, openpyxl and data_only only"
             )
-        workbook = load_workbook(self.FilePath, read_only=True, data_only=data_only)
+        source = _get_read_source(self.FilePath)
+        workbook = load_workbook(source, read_only=True, data_only=data_only)
         try:
             names = workbook.sheetnames
             if type(sheet) is int:
@@ -413,7 +435,8 @@ class ExcelLoad(BaseLoad):
         if self.PreserveRawRows:
             df = self._read_original_rows(read_kwargs)
         else:
-            df = pd.read_excel(self.FilePath, **read_kwargs)
+            source = _get_read_source(self.FilePath)
+            df = pd.read_excel(source, **read_kwargs)
         return df
 
     def create_prepared(self, raw_data: Any) -> pd.DataFrame:
@@ -444,9 +467,10 @@ def main():
         data = pd.DataFrame({" Symbol ": ["0002", "NA"], "Quantity": [2, 3]})
         data.to_excel(path, index=False, engine="openpyxl", sheet_name="Examples")
 
+        file = ETLFilePath(path)
         loader = ExcelLoad(
             Name="example",
-            FilePath=path,
+            FilePath=file,
             SheetName="Examples",
             RequiredColumns=["Symbol", "Quantity"],
             ReadExcelKwargs={"dtype": object, "keep_default_na": False},
@@ -455,6 +479,7 @@ def main():
         )
         result = loader.run()
         print("ExcelLoad success:", result.IsSuccess)
+        print("File size (bytes):", file.get_file_size())
         print("Loaded symbols:", result.PreparedData["Symbol"].tolist())
         trades = result.OutputObject
         print("Trade collection size:", trades.size())
