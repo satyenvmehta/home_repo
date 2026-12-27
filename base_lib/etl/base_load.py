@@ -270,6 +270,13 @@ class DataFrameLoad(BaseLoad):
         return df
 
 
+def _raw_rows_frame(rows) -> pd.DataFrame:
+    """Keep each original record as one tuple, including empty/ragged rows."""
+    values = [tuple(row) for row in rows]
+    df = pd.DataFrame({"RawRow": pd.Series(values, dtype=object)})
+    return df
+
+
 @dataclass
 class CSVLoad(BaseLoad):
     """Read a CSV using the existing separator and pandas read options."""
@@ -277,6 +284,30 @@ class CSVLoad(BaseLoad):
     FilePath: str = ""
     fld_sep: str = ","
     ReadCsvKwargs: dict = field(default_factory=dict)
+    PreserveRawRows: bool = field(default=False, kw_only=True)
+
+    def _read_original_rows(self, read_kwargs: dict) -> pd.DataFrame:
+        """Use Python's CSV parser when exact record shape matters."""
+        import csv
+
+        options = read_kwargs.copy()
+        if "sep" in options and "delimiter" in options:
+            raise ValueError(f"{self.Name}: specify sep or delimiter, not both")
+        if "sep" in options:
+            options["delimiter"] = options.pop("sep")
+        encoding = options.pop("encoding", "utf-8-sig")
+        encoding_errors = options.pop("encoding_errors", "strict")
+        # Raw-row mode is intentional, not silently translating pandas options.
+        supported = {"delimiter", "quotechar", "escapechar", "doublequote",
+                     "skipinitialspace", "quoting", "strict", "dialect"}
+        unknown = set(options) - supported
+        if unknown:
+            raise ValueError(f"{self.Name}: unsupported raw CSV options: {sorted(unknown)}")
+        options.setdefault("strict", True)
+        with open(self.FilePath, "r", encoding=encoding, errors=encoding_errors, newline="") as handle:
+            rows = csv.reader(handle, **options)
+            df = _raw_rows_frame(rows)
+        return df
 
     def load_raw(self) -> Any:
         # Do not modify the caller's dictionary. An explicit sep or delimiter
@@ -285,7 +316,10 @@ class CSVLoad(BaseLoad):
         if "sep" not in read_kwargs and "delimiter" not in read_kwargs:
             read_kwargs["sep"] = self.fld_sep
 
-        df = pd.read_csv(self.FilePath, **read_kwargs)
+        if self.PreserveRawRows:
+            df = self._read_original_rows(read_kwargs)
+        else:
+            df = pd.read_csv(self.FilePath, **read_kwargs)
         return df
 
     def create_prepared(self, raw_data: Any) -> pd.DataFrame:
@@ -305,6 +339,34 @@ class ExcelLoad(BaseLoad):
     FilePath: str = ""
     SheetName: str | int = 0
     ReadExcelKwargs: dict = field(default_factory=dict)
+    PreserveRawRows: bool = field(default=False, kw_only=True)
+
+    def _read_original_rows(self, read_kwargs: dict) -> pd.DataFrame:
+        """Read original worksheet tuples rather than pandas' padded table."""
+        from openpyxl import load_workbook
+
+        options = read_kwargs.copy()
+        sheet = options.pop("sheet_name")
+        data_only = options.pop("data_only", True)
+        engine = options.pop("engine", "openpyxl")
+        if engine != "openpyxl" or type(data_only) is not bool or options:
+            raise ValueError(
+                f"{self.Name}: raw Excel mode supports one sheet, openpyxl and data_only only"
+            )
+        workbook = load_workbook(self.FilePath, read_only=True, data_only=data_only)
+        try:
+            names = workbook.sheetnames
+            if type(sheet) is int:
+                if sheet >= len(names):
+                    raise ValueError(f"{self.Name}: Excel sheet index out of range")
+                sheet = names[sheet]
+            if sheet not in names:
+                raise ValueError(f"{self.Name}: Excel sheet not found")
+            rows = workbook[sheet].iter_rows(values_only=True)
+            df = _raw_rows_frame(rows)
+        finally:
+            workbook.close()
+        return df
 
     def load_raw(self) -> pd.DataFrame:
         read_kwargs = self.ReadExcelKwargs.copy()
@@ -319,7 +381,10 @@ class ExcelLoad(BaseLoad):
                 f"{self.Name}: select one Excel sheet by name or non-negative index"
             )
 
-        df = pd.read_excel(self.FilePath, **read_kwargs)
+        if self.PreserveRawRows:
+            df = self._read_original_rows(read_kwargs)
+        else:
+            df = pd.read_excel(self.FilePath, **read_kwargs)
         return df
 
     def create_prepared(self, raw_data: Any) -> pd.DataFrame:

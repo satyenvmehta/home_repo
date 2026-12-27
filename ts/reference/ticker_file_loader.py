@@ -1,10 +1,11 @@
 """Load configurable CSV/Excel ticker sources without changing original files."""
 
 from collections.abc import Iterable
-import csv
 from tempfile import TemporaryDirectory
 
 from base_lib.common import std as S
+from base_lib.etl.base_load import BaseLoad, CSVLoad, ExcelLoad
+from base_lib.etl.prim_etl import BaseETL, ETLReport
 from ts.core.ticker import normalize_symbol
 from ts.reference.ticker_universe import TickerUniverse
 
@@ -73,6 +74,7 @@ class TickerSourceReport:
 class TickerLoadResult:
     universe: TickerUniverse
     reports: tuple[TickerSourceReport, ...]
+    etl_report: S.Optional[ETLReport] = S.field(default=None, kw_only=True, compare=False, repr=False)
 
     @property
     def issue_count(self) -> int:
@@ -84,10 +86,10 @@ class TickerLoadResult:
 class TickerFileLoader:
     """Read all sources successfully before returning a membership snapshot.
 
-    CSV preserves ticker text (including leading zeros and NA). XLSX/XLSM
-    uses openpyxl in read-only mode; numeric Excel cells are reported,
-    not silently converted into symbol strings. Source files are never
-    written back. Reports show rejected rows and duplicates per source.
+    All sources use the shared BaseETL load stage with CSVLoad/ExcelLoad
+    in lossless raw-row mode. Ticker-specific column selection and row
+    checks stay here, independent of the file reader. Source files are
+    never written back. Reports preserve rejected rows and duplicates.
     """
 
     @staticmethod
@@ -158,36 +160,27 @@ class TickerFileLoader:
                                     duplicates, ignored, tuple(issues))
         return result
 
+    def _create_load(self, source: TickerSource) -> BaseLoad:
+        """Use the standard ETL readers without pandas changing raw rows."""
+        if source.path.suffix.lower() == ".csv":
+            loader = CSVLoad(
+                Name=source.name, FilePath=source.path,
+                RequiredColumns=["RawRow"], PreserveRawRows=True,
+                ReadCsvKwargs={"encoding": "utf-8-sig", "strict": True},
+            )
+        else:
+            loader = ExcelLoad(
+                Name=source.name, FilePath=source.path, SheetName=source.sheet_name,
+                RequiredColumns=["RawRow"], PreserveRawRows=True,
+                ReadExcelKwargs={"data_only": True},
+            )
+        return loader
+
     def load_source(self, source: TickerSource) -> TickerSourceReport:
         if not isinstance(source, TickerSource):
             raise TypeError("source must be TickerSource")
-        try:
-            if source.path.suffix.lower() == ".csv":
-                with source.path.open("r", encoding="utf-8-sig", newline="") as handle:
-                    reader = csv.reader(handle, strict=True)
-                    result = self._collect(source, reader)
-            else:
-                # Lazy dependency: importing TS does not open files or workbooks.
-                from openpyxl import load_workbook
-                workbook = load_workbook(source.path, read_only=True, data_only=True)
-                try:
-                    names = workbook.sheetnames
-                    sheet_name = source.sheet_name
-                    if type(sheet_name) is int:
-                        if sheet_name >= len(names):
-                            raise TickerFileError(f"{source.name}: Excel sheet index out of range")
-                        sheet_name = names[sheet_name]
-                    if sheet_name not in names:
-                        raise TickerFileError(f"{source.name}: Excel sheet not found")
-                    sheet = workbook[sheet_name]
-                    result = self._collect(source, sheet.iter_rows(values_only=True))
-                finally:
-                    workbook.close()
-        except TickerFileError:
-            raise
-        except Exception as exc:
-            # Completing only some files would incorrectly shrink the universe.
-            raise TickerFileError(f"{source.name}: could not read {source.path}: {exc}") from exc
+        loaded = self.load([source])
+        result = loaded.reports[0]
         return result
 
     def load(self, sources: Iterable[TickerSource]) -> TickerLoadResult:
@@ -200,10 +193,37 @@ class TickerFileLoader:
         if len(set(names)) != len(names):
             raise ValueError("Ticker source names must be unique")
 
-        reports = tuple(self.load_source(source) for source in configs)
+        # Each file is a reference load. Run only the load stage: later
+        # universe synchronization is separately controlled by the caller.
+        pipeline = BaseETL("ticker-sources")
+        for source in configs:
+            pipeline.add_ref_load(self._create_load(source))
+        try:
+            pipeline.run_loads()
+        except Exception as exc:
+            # The failed audit identifies the source. Never return a
+            # partially loaded universe if any required file fails.
+            failed_step = pipeline.report.audits[-1].step_name if pipeline.report.audits else None
+            failed = next((source for source in configs
+                           if failed_step == f"reference_loads.{source.name}"), None)
+            if failed is not None:
+                raise TickerFileError(f"{failed.name}: could not read {failed.path}: {exc}") from exc
+            raise TickerFileError(f"Could not load ticker sources: {exc}") from exc
+
+        reports = []
+        for source in configs:
+            df = pipeline.context.get_ref(source.name)
+            try:
+                report = self._collect(source, df["RawRow"])
+            except TickerFileError:
+                raise
+            except Exception as exc:
+                raise TickerFileError(f"{source.name}: could not read {source.path}: {exc}") from exc
+            reports.append(report)
+
         memberships = {report.source.name: report.symbols for report in reports}
         universe = TickerUniverse(memberships)
-        result = TickerLoadResult(universe, reports)
+        result = TickerLoadResult(universe, tuple(reports), etl_report=pipeline.report)
         return result
 
 
