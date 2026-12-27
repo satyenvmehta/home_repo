@@ -1,4 +1,4 @@
-"""Reusable ETL loaders for CSV files and in-memory DataFrames.
+"""Reusable ETL loaders for CSV, Excel and in-memory DataFrames.
 
 Business-specific loaders can override the existing preparation, validation
 and conversion methods without changing the overall loading workflow.
@@ -291,3 +291,64 @@ class CSVLoad(BaseLoad):
     def create_prepared(self, raw_data: Any) -> pd.DataFrame:
         df = self._prepare_dataframe(raw_data)
         return df
+
+
+@dataclass
+class ExcelLoad(BaseLoad):
+    """Read one Excel worksheet using the shared ETL load workflow.
+
+    Use ReadExcelKwargs for pandas options such as header, usecols, dtype,
+    keep_default_na and engine. Like CSVLoad, explicit reader options
+    override the convenience setting without mutating the caller's dict.
+    """
+
+    FilePath: str = ""
+    SheetName: str | int = 0
+    ReadExcelKwargs: dict = field(default_factory=dict)
+
+    def load_raw(self) -> pd.DataFrame:
+        read_kwargs = self.ReadExcelKwargs.copy()
+        if "sheet_name" not in read_kwargs:
+            read_kwargs["sheet_name"] = self.SheetName
+
+        # BaseLoad expects one DataFrame, not pandas' dict of worksheets.
+        sheet = read_kwargs["sheet_name"]
+        if not ((type(sheet) is int and sheet >= 0)
+                or (isinstance(sheet, str) and bool(sheet.strip()))):
+            raise ValueError(
+                f"{self.Name}: select one Excel sheet by name or non-negative index"
+            )
+
+        df = pd.read_excel(self.FilePath, **read_kwargs)
+        return df
+
+    def create_prepared(self, raw_data: Any) -> pd.DataFrame:
+        df = self._prepare_dataframe(raw_data)
+        return df
+
+
+def main():
+    """Offline ExcelLoad example using a temporary synthetic workbook."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "example.xlsx"
+        data = pd.DataFrame({" Symbol ": ["0002", "NA"], "Quantity": [2, 3]})
+        data.to_excel(path, index=False, engine="openpyxl", sheet_name="Examples")
+
+        loader = ExcelLoad(
+            Name="example",
+            FilePath=path,
+            SheetName="Examples",
+            RequiredColumns=["Symbol", "Quantity"],
+            ReadExcelKwargs={"dtype": object, "keep_default_na": False},
+        )
+        result = loader.run()
+        print("ExcelLoad success:", result.IsSuccess)
+        print("Loaded symbols:", result.PreparedData["Symbol"].tolist())
+    return
+
+
+if __name__ == "__main__":
+    main()
