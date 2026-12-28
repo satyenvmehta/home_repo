@@ -1,5 +1,6 @@
 """Cache-first market data orchestration, independent of Redis and providers."""
 
+from collections.abc import Iterable
 from typing import Protocol
 from base_lib.common import std as S
 from ts.core.ticker import SecurityType, Ticker
@@ -59,6 +60,7 @@ class ComponentResult:
 
     status: RefreshStatus
     detail: S.Optional[str] = None
+    fallback_reason: S.Optional[RefreshStatus] = S.field(default=None, kw_only=True)
 
 
 @S.dataclass(frozen=True)
@@ -68,6 +70,20 @@ class MarketDataResult:
     market_data: MarketData
     quote_result: ComponentResult
     fundamentals_result: ComponentResult
+
+
+@S.dataclass(frozen=True)
+class MarketDataBatchResult:
+    """Attempted ticker results and the ordered unprocessed remainder."""
+
+    results: tuple[MarketDataResult, ...]
+    remaining_tickers: tuple[Ticker, ...]
+    stopped_on_provider_error: bool = False
+
+    def market_data(self) -> list[MarketData]:
+        """Return snapshots; inspect results for component status/freshness."""
+        records = [item.market_data for item in self.results]
+        return records
 
 
 @S.dataclass
@@ -97,7 +113,7 @@ class MarketDataService:
         if (self.refresh_policy.allow_cache_fallback and cached is not None
                 and cached.source == provider_name and cached.fetched_at <= self._now()):
             result = (cached, ComponentResult(RefreshStatus.CACHE_FALLBACK,
-                                              f"{status.value}: {detail}"))
+                                              f"{status.value}: {detail}", fallback_reason=status))
         else:
             result = (None, ComponentResult(status, detail))
         return result
@@ -179,6 +195,53 @@ class MarketDataService:
         return result
 
 
+    def get_many(self, tickers: Iterable[Ticker], *, limit: int = 25,
+                 include_quote: bool = True, include_fundamentals: bool = False,
+                 force: bool = False) -> MarketDataBatchResult:
+        """Refresh at most limit distinct tickers in caller-supplied order.
+
+        Cache hits count toward the limit. Stop after a ticker reports an
+        external provider failure; return the unprocessed remainder so the
+        caller can resume explicitly. No retries or background work.
+        """
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("limit must be a positive integer")
+        if any(type(flag) is not bool for flag in (include_quote, include_fundamentals, force)):
+            raise TypeError("Refresh flags must be booleans")
+        if not include_quote and not include_fundamentals:
+            raise ValueError("Request at least one market data component")
+
+        # Validate and deduplicate before any cache/provider operation.
+        unique = {}
+        for ticker in tickers:
+            if not isinstance(ticker, Ticker):
+                raise TypeError("tickers must contain Ticker objects")
+            previous = unique.get(ticker.symbol)
+            if previous is not None and previous.metadata() != ticker.metadata():
+                raise ValueError(f"Conflicting ticker metadata: {ticker.symbol}")
+            unique.setdefault(ticker.symbol, ticker)
+
+        ordered = list(unique.values())
+        results = []
+        stopped = False
+        for ticker in ordered[:limit]:
+            item = self.get_market_data(
+                ticker, include_quote=include_quote,
+                include_fundamentals=include_fundamentals, force=force,
+            )
+            results.append(item)
+            components = (item.quote_result, item.fundamentals_result)
+            if any(component.status is RefreshStatus.PROVIDER_ERROR
+                   or component.fallback_reason is RefreshStatus.PROVIDER_ERROR
+                   for component in components):
+                stopped = True
+                break
+
+        remaining = tuple(ordered[len(results):])
+        result = MarketDataBatchResult(tuple(results), remaining, stopped)
+        return result
+
+
 def main():
     """Offline demonstration using an intentionally local in-memory cache."""
     from ts.market.market_data_provider import DemoMarketDataProvider
@@ -211,6 +274,10 @@ def main():
     service = MarketDataService(provider, repository)
     first = service.get_market_data(ticker)
     second = service.get_market_data(ticker)
+    batch = service.get_many([ticker, ticker], limit=1)
+    print("Batch attempted:", len(batch.results))
+    print("Batch quote:", batch.results[0].quote_result.status.value)
+    print("Batch remaining:", len(batch.remaining_tickers))
     print("Synthetic price:", first.market_data.price)
     print("First quote:", first.quote_result.status.value)
     print("Second quote:", second.quote_result.status.value)

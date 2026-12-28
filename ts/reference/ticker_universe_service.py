@@ -50,12 +50,19 @@ class TickerSyncResult:
         return result
 
     def eligible_tickers(self, policy: S.Optional[TickerPolicy] = None,
-                         *, source: S.Optional[str] = None) -> list[Ticker]:
-        """Select active, eligible master tickers for later market-data refresh."""
+                         *, source: S.Optional[str] = None,
+                         priority_sources: Iterable[str] = ()) -> list[Ticker]:
+        """Select active master tickers, optionally visiting priority sources first."""
         policy = policy if policy is not None else TickerPolicy()
         selected = set(self.universe.symbols(source))
-        result = [ticker for ticker in self.registry.list_tickers()
-                  if ticker.symbol in selected and policy.can_fetch_market_data(ticker)]
+        ordered = self.universe.prioritized_symbols(priority_sources)
+        result = []
+        for symbol in ordered:
+            if symbol not in selected:
+                continue
+            ticker = self.registry.get(symbol)
+            if ticker is not None and policy.can_fetch_market_data(ticker):
+                result.append(ticker)
         return result
 
 
@@ -243,17 +250,29 @@ def main(argv: S.Optional[list[str]] = None):
                         help="Source name to prioritize (repeatable)")
     parser.add_argument("--skip-reference", action="append",
                         help="Skip classification for an UNKNOWN symbol (repeatable)")
+    parser.add_argument("--market-limit", type=int, default=0,
+                        help="Opt in to refreshing quotes for at most N eligible tickers")
+    parser.add_argument("--market-source", help="Restrict quote refresh to one source")
+    parser.add_argument("--market-offset", type=int, default=0,
+                        help="Skip N eligible tickers in the current priority order")
     args = parser.parse_args(argv)
     if args.data_dir is None:
         if (args.sync or args.redis_host is not None or args.redis_port is not None
                 or args.redis_db != 0 or args.resolve_limit != 0
-                or args.allow_invalid_rows or args.priority_source or args.skip_reference):
+                or args.allow_invalid_rows or args.priority_source or args.skip_reference
+                or args.market_limit or args.market_source is not None or args.market_offset):
             parser.error("--data-dir is required for these options")
         _offline_demo()
         return
 
     if args.resolve_limit < 0:
         parser.error("--resolve-limit must be non-negative")
+    if args.market_limit < 0 or args.market_offset < 0:
+        parser.error("Market limit and offset must be non-negative")
+    if (args.market_source is not None or args.market_offset) and not args.market_limit:
+        parser.error("Market source/offset require a positive --market-limit")
+    if args.market_limit and not args.sync:
+        parser.error("--market-limit requires --sync")
     if args.sync and (args.redis_host is None or args.redis_port is None):
         parser.error("--sync requires an explicit --redis-host and --redis-port")
     if not args.sync and (args.redis_host is not None or args.redis_port is not None
@@ -267,6 +286,8 @@ def main(argv: S.Optional[list[str]] = None):
         # Validate source priority before opening Redis.
         loaded.universe.prioritized_symbols(priority)
         skipped = [normalize_symbol(symbol) for symbol in (args.skip_reference or [])]
+        if args.market_source is not None:
+            loaded.universe.symbols(args.market_source)
     except (TickerFileError, ValueError, KeyError) as exc:
         parser.exit(1, f"Ticker import error: {exc}\n")
 
@@ -295,11 +316,37 @@ def main(argv: S.Optional[list[str]] = None):
     client = connection.connect()
     try:
         master = RedisTickerRepository(client)
-        provider = YahooFinanceProvider() if args.resolve_limit > 0 else None
+        provider = YahooFinanceProvider() if args.resolve_limit > 0 or args.market_limit > 0 else None
         service = TickerUniverseService(master, provider)
         result = service.sync_security_master(loaded.universe, reference_limit=args.resolve_limit,
                                               priority_sources=priority, skip_reference_symbols=skipped)
         _print_summary(result)
+        if args.market_limit and result.symbols_with_status(ReferenceStatus.PROVIDER_ERROR):
+            print("Market refresh deferred: reference provider failed; retry later.")
+        elif args.market_limit:
+            # Use the same provider instance (including its cooldown) and Redis
+            # client. The existing market cache owns all quote persistence.
+            from ts.market.market_data_service import MarketDataService
+            from ts.market.redis_market_data_repository import RedisMarketDataRepository
+
+            market = MarketDataService(provider, RedisMarketDataRepository(client))
+            eligible = result.eligible_tickers(
+                market.ticker_policy, source=args.market_source, priority_sources=priority,
+            )
+            batch = market.get_many(eligible[args.market_offset:], limit=args.market_limit)
+            print("Eligible market tickers:", len(eligible))
+            for item in batch.results:
+                print(f"  {item.market_data.ticker.symbol}: {item.quote_result.status.value}"
+                      + (f": {item.quote_result.detail}" if item.quote_result.detail else ""))
+            print("Market tickers attempted:", len(batch.results))
+            print("Market tickers remaining:", len(batch.remaining_tickers))
+            if batch.stopped_on_provider_error:
+                offset = args.market_offset + len(batch.results) - 1
+                print("Market refresh stopped on provider error; no automatic retry.")
+                print("Retry failed ticker offset after recovery (if order is unchanged):", offset)
+            elif batch.remaining_tickers:
+                offset = args.market_offset + len(batch.results)
+                print("Next market offset (if eligible order is unchanged):", offset)
     finally:
         client.close()
     return
