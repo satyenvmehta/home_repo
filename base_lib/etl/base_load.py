@@ -55,6 +55,9 @@ class BaseLoad(BaseETLObject, ABC):
     RejectDuplicateColumns: bool = field(default=False, kw_only=True)
     # A class constructor or factory accepting the validated list of records.
     CollectionFactory: Optional[Callable[[list], Any]] = field(default=None, kw_only=True)
+    # Optional configuration for irregular input, without subclassing a loader.
+    ObjectDataFactory: Optional[Callable[[pd.DataFrame], pd.DataFrame]] = field(default=None, kw_only=True)
+    AllowEmptyObjects: bool = field(default=False, kw_only=True)
 
     def run(self) -> LoadResult:
         """Execute the existing load stages and return their result.
@@ -103,8 +106,12 @@ class BaseLoad(BaseETLObject, ABC):
                 return result
 
             if self.TargetClass is not None:
+                # Applications may select/clean the object input without changing
+                # the prepared diagnostic table or the generic conversion logic.
+                step = "prepare_object_data"
+                object_df = self.prepare_object_data(df=prepared_df)
                 step = "convert_to_objects"
-                object_list = self.convert_to_objects(df=prepared_df, result=result)
+                object_list = self.convert_to_objects(df=object_df, result=result)
                 if result.HasErrors:
                     return result
 
@@ -146,6 +153,19 @@ class BaseLoad(BaseETLObject, ABC):
         records = list(object_list)
         output_object = self.CollectionFactory(records)
         return output_object
+
+    def prepare_object_data(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Supply rows for TargetClass conversion; default to the prepared table.
+
+        Optionally configure ObjectDataFactory for domain-specific row selection
+        when PreparedData must remain available for diagnostics and audit counts.
+        Object creation itself remains in convert_to_objects().
+        """
+        if self.ObjectDataFactory is None:
+            result = df
+        else:
+            result = self.ObjectDataFactory(df)
+        return result
 
     @abstractmethod
     def load_raw(self) -> Any:
@@ -289,7 +309,7 @@ class BaseLoad(BaseETLObject, ABC):
             result.add_error("validate_objects", f"{self.Name}: object_list is None")
             return
 
-        if len(object_list) == 0:
+        if len(object_list) == 0 and not self.AllowEmptyObjects:
             result.add_error("validate_objects", f"{self.Name}: no objects created")
 
         return

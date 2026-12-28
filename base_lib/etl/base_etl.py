@@ -166,7 +166,8 @@ class BaseETL:
 
                 # Use the registered group, rather than a stale load_type,
                 # to decide where the typed objects belong.
-                if objects:
+                # An explicitly allowed empty typed collection is still a result.
+                if objects or (foundation_result and objects is not None):
                     target_objects = (
                         self.context.ref_objects if group_name == "reference_loads"
                         else self.context.main_objects

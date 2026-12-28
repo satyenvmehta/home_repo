@@ -8,6 +8,7 @@ from importlib import import_module
 
 _EXPORTS = {
     "BaseETL": "base_etl",
+    "LoadFile": "file_load",
     "BaseLoad": "base_load", "CSVLoad": "base_load",
     "ExcelLoad": "base_load", "DataFrameLoad": "base_load",
     "BaseTransform": "base_transform", "BaseExtract": "base_extract",

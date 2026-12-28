@@ -1,12 +1,14 @@
 """Load configurable CSV/Excel ticker sources without changing original files."""
 
 from collections.abc import Iterable
+from functools import partial
 from tempfile import TemporaryDirectory
 
+import pandas as pd
+
 from base_lib.common import std as S
-from base_lib.etl.base_load import BaseLoad, CSVLoad, ExcelLoad
-from base_lib.etl.prim_etl import BaseETL, ETLReport
-from ts.core.ticker import normalize_symbol
+from base_lib import etl as E
+from ts.core.ticker import Ticker, normalize_symbol
 from ts.reference.ticker_universe import TickerUniverse
 
 
@@ -29,8 +31,6 @@ class TickerSource:
             raise ValueError("Source name must be non-empty text")
         object.__setattr__(self, "name", self.name.strip())
         path = S.Path(self.path)
-        if path.suffix.lower() not in (".csv", ".xlsx", ".xlsm"):
-            raise ValueError("Ticker sources must be CSV, XLSX or XLSM")
         object.__setattr__(self, "path", path)
         if type(self.column) is not int and not isinstance(self.column, str):
             raise TypeError("Column must be a column name or zero-based integer")
@@ -63,6 +63,7 @@ class TickerSourceReport:
     duplicates: int
     ignored: int
     issues: tuple[TickerRowIssue, ...]
+    tickers: tuple[Ticker, ...] = S.field(default=(), kw_only=True, compare=False, repr=False)
 
     @property
     def unique_count(self) -> int:
@@ -74,11 +75,27 @@ class TickerSourceReport:
 class TickerLoadResult:
     universe: TickerUniverse
     reports: tuple[TickerSourceReport, ...]
-    etl_report: S.Optional[ETLReport] = S.field(default=None, kw_only=True, compare=False, repr=False)
+    etl_report: S.Optional[E.ETLReport] = S.field(default=None, kw_only=True, compare=False, repr=False)
 
     @property
     def issue_count(self) -> int:
         result = sum(len(report.issues) for report in self.reports)
+        return result
+
+    def tickers(self, source: S.Optional[str] = None) -> list[Ticker]:
+        """Return sorted unique typed identities; reuse loaded record instances."""
+        by_symbol = {}
+        for report in self.reports:
+            if source is None or report.source.name == source:
+                for ticker in report.tickers:
+                    by_symbol.setdefault(ticker.symbol, ticker)
+        # Older callers can still manually construct a report using symbols only.
+        result = []
+        for symbol in self.universe.symbols(source):
+            ticker = by_symbol.get(symbol)
+            if ticker is None:
+                ticker = Ticker.from_value(symbol)
+            result.append(ticker)
         return result
 
 
@@ -86,10 +103,9 @@ class TickerLoadResult:
 class TickerFileLoader:
     """Read all sources successfully before returning a membership snapshot.
 
-    All sources use the shared BaseETL load stage with CSVLoad/ExcelLoad
-    in lossless raw-row mode. Ticker-specific column selection and row
-    checks stay here, independent of the file reader. Source files are
-    never written back. Reports preserve rejected rows and duplicates.
+    LoadFile produces lists of Ticker objects from supported file types. The application
+    only supplies input cleanup for irregular watchlists, then processes the
+    collections. No reader subclasses and no collection factory are needed.
     """
 
     @staticmethod
@@ -118,14 +134,21 @@ class TickerFileLoader:
                 raise TickerFileError(f"{source.name}: ticker column index out of range")
         return result
 
-    def _collect(self, source: TickerSource, rows: Iterable) -> TickerSourceReport:
-        rows = iter(rows)
+    def _prepare_symbols(self, df: pd.DataFrame, *, source: TickerSource,
+                         stats: dict) -> pd.DataFrame:
+        """Select valid symbol values; retain duplicates until after loading.
+
+        The raw reader preserves ragged rows and exact Excel cell types. The
+        ticker constructor cannot accept invalid/non-text cells, so this small
+        optional input adapter records those issues before generic conversion.
+        """
+        rows = iter(df["RawRow"])
         header = next(rows, None) if source.has_header else None
         if source.has_header and header is None:
             raise TickerFileError(f"{source.name}: missing expected header")
         index = self._column_index(header, source)
-        seen = set()
-        duplicates = ignored = count = 0
+        symbols = []
+        ignored = count = 0
         issues = []
         start = 2 if source.has_header else 1
 
@@ -151,30 +174,25 @@ class TickerFileLoader:
             except (TypeError, ValueError) as exc:
                 issues.append(TickerRowIssue(row_number, str(exc)))
                 continue
-            if symbol in seen:
-                duplicates += 1
-            else:
-                seen.add(symbol)
+            symbols.append(symbol)
 
-        result = TickerSourceReport(source, count, tuple(sorted(seen)),
-                                    duplicates, ignored, tuple(issues))
+        stats[source.name] = (count, ignored, tuple(issues))
+        symbols_df = pd.DataFrame({"symbol": symbols})
+        return symbols_df
+
+    def _process_tickers(self, source: TickerSource, tickers: list[Ticker],
+                         stats: tuple) -> TickerSourceReport:
+        """All collection processing happens after BaseLoad creates the objects."""
+        count, ignored, issues = stats
+        unique = {}
+        for ticker in tickers:
+            unique.setdefault(ticker.symbol, ticker)
+        symbols = tuple(sorted(unique))
+        records = tuple(unique[symbol] for symbol in symbols)
+        duplicates = len(tickers) - len(records)
+        result = TickerSourceReport(source, count, symbols, duplicates, ignored,
+                                    issues, tickers=records)
         return result
-
-    def _create_load(self, source: TickerSource) -> BaseLoad:
-        """Use the standard ETL readers without pandas changing raw rows."""
-        if source.path.suffix.lower() == ".csv":
-            loader = CSVLoad(
-                Name=source.name, FilePath=source.path,
-                RequiredColumns=["RawRow"], PreserveRawRows=True,
-                ReadCsvKwargs={"encoding": "utf-8-sig", "strict": True},
-            )
-        else:
-            loader = ExcelLoad(
-                Name=source.name, FilePath=source.path, SheetName=source.sheet_name,
-                RequiredColumns=["RawRow"], PreserveRawRows=True,
-                ReadExcelKwargs={"data_only": True},
-            )
-        return loader
 
     def load_source(self, source: TickerSource) -> TickerSourceReport:
         if not isinstance(source, TickerSource):
@@ -193,37 +211,33 @@ class TickerFileLoader:
         if len(set(names)) != len(names):
             raise ValueError("Ticker source names must be unique")
 
-        # Each file is a reference load. Run only the load stage: later
-        # universe synchronization is separately controlled by the caller.
-        pipeline = BaseETL("ticker-sources")
-        for source in configs:
-            pipeline.add_ref_load(self._create_load(source))
-        try:
-            pipeline.run_loads()
-        except Exception as exc:
-            # The failed audit identifies the source. Never return a
-            # partially loaded universe if any required file fails.
-            failed_step = pipeline.report.audits[-1].step_name if pipeline.report.audits else None
-            failed = next((source for source in configs
-                           if failed_step == f"reference_loads.{source.name}"), None)
-            if failed is not None:
-                raise TickerFileError(f"{failed.name}: could not read {failed.path}: {exc}") from exc
-            raise TickerFileError(f"Could not load ticker sources: {exc}") from exc
-
+        # Independent sources do not require an ETL pipeline/context.
+        etl_report = E.ETLReport("ticker-sources")
+        stats = {}
         reports = []
         for source in configs:
-            df = pipeline.context.get_ref(source.name)
             try:
-                report = self._collect(source, df["RawRow"])
+                loader = E.LoadFile(
+                    Name=source.name, FilePath=source.path, SheetName=source.sheet_name,
+                    LoadType="ref", TargetClass=Ticker,
+                    PreserveRawRows=True, AllowEmptyObjects=True,
+                    ObjectDataFactory=partial(self._prepare_symbols, source=source, stats=stats),
+                )
+                loaded = loader.run()
+                if not loaded.IsSuccess:
+                    raise ValueError("; ".join(str(error) for error in loaded.Errors))
+                etl_report.add_audit(loader.Audit)
             except TickerFileError:
                 raise
             except Exception as exc:
                 raise TickerFileError(f"{source.name}: could not read {source.path}: {exc}") from exc
+
+            report = self._process_tickers(source, loaded.ObjectList, stats[source.name])
             reports.append(report)
 
         memberships = {report.source.name: report.symbols for report in reports}
         universe = TickerUniverse(memberships)
-        result = TickerLoadResult(universe, tuple(reports), etl_report=pipeline.report)
+        result = TickerLoadResult(universe, tuple(reports), etl_report=etl_report)
         return result
 
 
@@ -236,6 +250,7 @@ def main():
         source = TickerSource("demo", file)
         loaded = loader.load([source])
         print("Loaded symbols:", loaded.universe.symbols())
+        print("Typed tickers:", [(ticker.symbol, ticker.security_type.value) for ticker in loaded.tickers()])
         print("Duplicates:", loaded.reports[0].duplicates)
     return
 

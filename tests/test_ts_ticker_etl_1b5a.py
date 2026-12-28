@@ -3,8 +3,10 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from openpyxl import Workbook
+from base_lib import etl as E
 from base_lib.etl.base_load import CSVLoad, ExcelLoad
 from ts.reference.ticker_file_loader import TickerFileError, TickerFileLoader, TickerSource
 from test_ts_ticker_universe_1b5 import create_sources, write_workbook
@@ -103,10 +105,20 @@ class TickerETLTests(unittest.TestCase):
         self.loader = TickerFileLoader()
         return
 
-    def test_four_sources_use_shared_pipeline_with_audits(self):
+    def test_four_sources_use_load_file_with_audits(self):
         create_sources(self.root)
         sources = self.loader.default_sources(self.root)
-        result = self.loader.load(sources)
+        registered = []
+        original = E.LoadFile.run
+
+        def observe(load):
+            registered.append(load)
+            result = original(load)
+            return result
+
+        with patch.object(E.BaseETL, "run_loads", side_effect=AssertionError("No pipeline needed")), \
+                patch.object(E.LoadFile, "run", new=observe):
+            result = self.loader.load(sources)
         self.assertEqual(result.universe.size(), 7)
         self.assertTrue(result.etl_report.is_successful(strict=True))
         self.assertEqual([audit.step_name for audit in result.etl_report.audits],
@@ -114,13 +126,13 @@ class TickerETLTests(unittest.TestCase):
                           "reference_loads.ticker_file", "reference_loads.my_symbols"])
         self.assertEqual([audit.row_count for audit in result.etl_report.audits], [3, 3, 5, 4])
         self.assertEqual([report.rows_read for report in result.reports], [2, 2, 4, 3])
-        for source in sources:
-            load = self.loader._create_load(source)
+        for source, load in zip(sources, registered):
             self.assertTrue(load.PreserveRawRows)
-            self.assertIsInstance(load, CSVLoad if source.path.suffix == ".csv" else ExcelLoad)
+            self.assertIs(type(load), E.LoadFile)
+            self.assertEqual(load.FilePath.path, source.path)
         return
 
-    def test_load_source_uses_same_pipeline_and_ragged_reports(self):
+    def test_load_source_uses_same_loader_and_ragged_reports(self):
         file = self.root / "ragged.csv"
         file.write_text('Note,Code\nOne,0002\nTwo,NA\nThree\n\nFour,\nFive,NA\n'
                         '"line one\nline two",AAPL\n', encoding="utf-8")
