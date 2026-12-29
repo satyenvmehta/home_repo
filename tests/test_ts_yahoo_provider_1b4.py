@@ -51,7 +51,7 @@ class AdapterTests(unittest.TestCase):
         self.tick = 100.0
         self.provider = YahooFinanceProvider(
             info_loader=self.loader, clock=lambda: NOW,
-            monotonic_clock=lambda: self.tick, rate_limit_cooldown_seconds=30)
+            monotonic_clock=lambda: self.tick, rate_limit_cooldown_seconds=30, info_reuse_seconds=0)
         self.ticker = Ticker("AAPL", SecurityType.STOCK, currency="USD")
         return
 

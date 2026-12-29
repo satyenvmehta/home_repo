@@ -1,7 +1,9 @@
 """Yahoo Finance adapter. No yfinance import or external calls until requested."""
 
 import argparse
+from collections import OrderedDict
 from collections.abc import Mapping
+from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 import json
 import math
@@ -11,7 +13,7 @@ from types import MappingProxyType
 from base_lib.common import std as S
 from ts.core.ticker import SecurityType, Ticker, normalize_symbol
 from ts.market.market_data import QuoteData, FundamentalsData
-from ts.market.market_data_provider import MarketDataProvider, MarketDataProviderError
+from ts.market.market_data_provider import SharedResponseProvider, MarketDataProviderError
 from ts.reference.ticker_reference_provider import TickerReference
 
 
@@ -137,13 +139,20 @@ def _observed_at(value, fetched_at: S.datetime) -> S.Optional[S.datetime]:
     return result
 
 
+@S.dataclass(frozen=True)
+class _InfoResponse:
+    info: Mapping
+    fetched_at: S.datetime
+    retrieved_monotonic: float
+
+
 @S.dataclass
-class YahooFinanceProvider(MarketDataProvider):
+class YahooFinanceProvider(SharedResponseProvider):
     """Map Yahoo info into TS models; use configured aliases only.
 
     Reference lookup is a separate operation and never writes the master.
-    Holds an instance-local cooldown following a recognized rate limit.
-    No automatic retry or background scheduling.
+    Holds an instance-local bounded response cache and rate-limit cooldown.
+    No automatic retry, threading or background scheduling.
     """
 
     info_loader: S.Callable[[str], S.Optional[Mapping]] = _load_yahoo_info
@@ -151,7 +160,11 @@ class YahooFinanceProvider(MarketDataProvider):
     clock: S.Callable[[], S.datetime] = utc_now
     monotonic_clock: S.Callable[[], float] = time.monotonic
     rate_limit_cooldown_seconds: float = 60.0
+    info_reuse_seconds: float = S.field(default=30.0, kw_only=True)
+    info_cache_size: int = S.field(default=256, kw_only=True)
     _blocked_until: float = S.field(default=0.0, init=False, repr=False)
+    _info_cache: OrderedDict = S.field(default_factory=OrderedDict, init=False, repr=False)
+    _scope_max_age: S.Optional[S.timedelta] = S.field(default=None, init=False, repr=False)
 
     def __post_init__(self):
         if not isinstance(self.symbol_aliases, Mapping):
@@ -167,6 +180,10 @@ class YahooFinanceProvider(MarketDataProvider):
         duration = self.rate_limit_cooldown_seconds
         if type(duration) not in (int, float) or not 0 < duration < float("inf"):
             raise ValueError("Cooldown must be a positive finite duration")
+        if type(self.info_reuse_seconds) not in (int, float) or not 0 <= self.info_reuse_seconds < float("inf"):
+            raise ValueError("Info reuse must be a non-negative finite duration")
+        if type(self.info_cache_size) is not int or self.info_cache_size <= 0:
+            raise ValueError("Info cache size must be a positive integer")
         return
 
     @property
@@ -199,28 +216,74 @@ class YahooFinanceProvider(MarketDataProvider):
         result = types.get(value.upper(), SecurityType.UNKNOWN) if value is not None else SecurityType.UNKNOWN
         return result
 
+    def _now(self) -> S.datetime:
+        now = self.clock()
+        if not isinstance(now, S.datetime) or now.utcoffset() is None:
+            raise ValueError("Provider clock must return a timezone-aware datetime")
+        result = now.astimezone(S.timezone.utc)
+        return result
+
+    @contextmanager
+    def response_scope(self, ticker: Ticker, *, max_age: S.timedelta, force: bool):
+        """Constrain reuse to the service freshness policy; force bypasses old raw data.
+
+        The provider is intentionally single-threaded, like the refresh scheduler.
+        Both requested components may reuse the response fetched inside this scope.
+        """
+        previous = self._scope_max_age
+        self._scope_max_age = max_age if previous is None else min(previous, max_age)
+        if force:
+            self._info_cache.pop(self.yahoo_symbol(ticker), None)
+        try:
+            yield
+        finally:
+            self._scope_max_age = previous
+        return
+
+    def _cached_info(self, symbol: str):
+        response = self._info_cache.get(symbol)
+        if response is None:
+            return None
+        elapsed = self.monotonic_clock() - response.retrieved_monotonic
+        age = self._now() - response.fetched_at
+        maximum = self.info_reuse_seconds
+        if self._scope_max_age is not None:
+            maximum = min(maximum, self._scope_max_age.total_seconds())
+        if (self.info_reuse_seconds > 0 and 0 <= elapsed < self.info_reuse_seconds
+                and elapsed <= maximum and 0 <= age.total_seconds() <= maximum):
+            self._info_cache.move_to_end(symbol)
+            result = response
+        else:
+            self._info_cache.pop(symbol, None)
+            result = None
+        return result
+
     def _read_info(self, ticker: Ticker):
         symbol = self.yahoo_symbol(ticker)
         if self.monotonic_clock() < self._blocked_until:
             raise YahooRateLimitError("Yahoo Finance cooldown active; no request sent")
-        try:
-            info = self.info_loader(symbol)
-        except YahooRateLimitError:
-            self._blocked_until = self.monotonic_clock() + self.rate_limit_cooldown_seconds
-            raise
-        except (TimeoutError, ConnectionError):
-            raise MarketDataProviderError("Yahoo Finance connection or timeout error") from None
-        if info is None:
-            return None
-        if not isinstance(info, Mapping):
-            raise MarketDataProviderError("Yahoo Finance returned an invalid info response")
-        if not info:
-            return None
+        response = self._cached_info(symbol)
+        if response is None:
+            try:
+                info = self.info_loader(symbol)
+            except YahooRateLimitError:
+                self._blocked_until = self.monotonic_clock() + self.rate_limit_cooldown_seconds
+                raise
+            except (TimeoutError, ConnectionError):
+                raise MarketDataProviderError("Yahoo Finance connection or timeout error") from None
+            if info is None:
+                return None
+            if not isinstance(info, Mapping):
+                raise MarketDataProviderError("Yahoo Finance returned an invalid info response")
+            if not info:
+                return None
+            # Keep the original retrieval time, never the cache-hit time.
+            response = _InfoResponse(MappingProxyType(dict(info)), self._now(), self.monotonic_clock())
+        info = response.info
 
-        # Do not accept another security's data or infer identity from the request.
+        # Validate identity and current master metadata even for reused payloads.
         reported = _text(info.get("symbol"))
         if reported is None:
-            # Yahoo may return an info-only placeholder for unavailable symbols.
             return None
         try:
             canonical = normalize_symbol(reported)
@@ -237,11 +300,13 @@ class YahooFinanceProvider(MarketDataProvider):
         currency = _currency(info.get("currency"))
         if ticker.currency is not None and currency is not None and ticker.currency != currency:
             raise MarketDataProviderError("Yahoo currency differs from Security Master")
-        now = self.clock()
-        if not isinstance(now, S.datetime) or now.utcoffset() is None:
-            raise ValueError("Provider clock must return a timezone-aware datetime")
-        fetched_at = now.astimezone(S.timezone.utc)
-        result = (info, fetched_at)
+
+        if self.info_reuse_seconds > 0:
+            self._info_cache[symbol] = response
+            self._info_cache.move_to_end(symbol)
+            while len(self._info_cache) > self.info_cache_size:
+                self._info_cache.popitem(last=False)
+        result = (info, response.fetched_at)
         return result
 
     def fetch_reference(self, ticker: Ticker) -> S.Optional[TickerReference]:

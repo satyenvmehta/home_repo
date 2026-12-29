@@ -46,6 +46,14 @@ class MarketDataProvider(S.ABC):
         """Fetch a normalized fundamentals snapshot or None."""
 
 
+class SharedResponseProvider(MarketDataProvider):
+    """Optional capability for providers whose raw response serves multiple components."""
+
+    @S.abstractmethod
+    def response_scope(self, ticker: Ticker, *, max_age: S.timedelta, force: bool):
+        """Return a context manager limiting response reuse for one service call."""
+
+
 @S.dataclass(frozen=True)
 class DemoMarketDataProvider(MarketDataProvider):
     """Deterministic synthetic adapter for offline demonstrations only.

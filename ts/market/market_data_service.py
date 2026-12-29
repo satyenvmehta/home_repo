@@ -1,13 +1,14 @@
 """Cache-first market data orchestration, independent of Redis and providers."""
 
 from collections.abc import Iterable
+from contextlib import nullcontext
 from typing import Protocol
 from base_lib.common import std as S
 from ts.core.ticker import SecurityType, Ticker
 from ts.core.ticker_policy import TickerPolicy
 from ts.market.market_data import FundamentalsData, MarketData, QuoteData
 from ts.market.market_data_provider import (
-    MarketDataProvider, MarketDataProviderError, ProviderContractError,
+    MarketDataProvider, MarketDataProviderError, ProviderContractError, SharedResponseProvider,
 )
 
 
@@ -180,16 +181,29 @@ class MarketDataService:
         if any(type(flag) is not bool for flag in (include_quote, include_fundamentals, force)):
             raise TypeError("Refresh flags must be booleans")
 
-        quote, quote_result = self._resolve(
-            ticker, requested=include_quote, force=force, model=QuoteData,
-            supported=self.provider.supports_quote,
-            read=self.repository.get_quote, fetch=self.provider.fetch_quote,
-            save=self.repository.save_quote, max_age=self.refresh_policy.quote_max_age)
-        fundamentals, fundamentals_result = self._resolve(
-            ticker, requested=include_fundamentals, force=force, model=FundamentalsData,
-            supported=self.provider.supports_fundamentals,
-            read=self.repository.get_fundamentals, fetch=self.provider.fetch_fundamentals,
-            save=self.repository.save_fundamentals, max_age=self.refresh_policy.fundamentals_max_age)
+        # Only providers explicitly supporting shared responses receive this
+        # scope. Other adapters retain their existing fetch contract.
+        scope = nullcontext()
+        if isinstance(self.provider, SharedResponseProvider):
+            ages = []
+            if include_quote:
+                ages.append(self.refresh_policy.quote_max_age)
+            if include_fundamentals:
+                ages.append(self.refresh_policy.fundamentals_max_age)
+            if ages and self.ticker_policy.can_fetch_market_data(ticker):
+                scope = self.provider.response_scope(ticker, max_age=min(ages), force=force)
+
+        with scope:
+            quote, quote_result = self._resolve(
+                ticker, requested=include_quote, force=force, model=QuoteData,
+                supported=self.provider.supports_quote,
+                read=self.repository.get_quote, fetch=self.provider.fetch_quote,
+                save=self.repository.save_quote, max_age=self.refresh_policy.quote_max_age)
+            fundamentals, fundamentals_result = self._resolve(
+                ticker, requested=include_fundamentals, force=force, model=FundamentalsData,
+                supported=self.provider.supports_fundamentals,
+                read=self.repository.get_fundamentals, fetch=self.provider.fetch_fundamentals,
+                save=self.repository.save_fundamentals, max_age=self.refresh_policy.fundamentals_max_age)
         market_data = MarketData(ticker, quote, fundamentals)
         result = MarketDataResult(market_data, quote_result, fundamentals_result)
         return result
