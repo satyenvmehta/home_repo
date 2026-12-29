@@ -33,7 +33,15 @@ def _load_yahoo_info(symbol: str) -> S.Optional[Mapping]:
         raise MarketDataProviderError("yfinance or one of its dependencies is missing") from None
 
     try:
-        ticker = yf.Ticker(symbol)
+        try:
+            ticker = yf.Ticker(symbol)
+        except ValueError as exc:
+            # yfinance can interpret a 12-character local option identifier
+            # as an ISIN. Its specific validation error is symbol-local,
+            # not a provider outage. Do not infer or rewrite security identity.
+            if str(exc) == f"Invalid ISIN number: {symbol}":
+                return None
+            raise
         result = ticker.get_info()
     except yf_errors.YFRateLimitError:
         raise YahooRateLimitError("Yahoo Finance rate limit; wait before retrying") from None

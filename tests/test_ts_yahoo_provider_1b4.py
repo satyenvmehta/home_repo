@@ -289,6 +289,49 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(result["symbol"], "AAPL")
         return
 
+    def test_invalid_isin_constructor_is_symbol_local(self):
+        symbol = "AAL261231C13"
+        self.yf.Ticker.side_effect = ValueError(f"Invalid ISIN number: {symbol}")
+        self.assertIsNone(_load_yahoo_info(symbol))
+        self.get_info.assert_not_called()
+        return
+
+    def test_unexpected_value_error_still_propagates(self):
+        self.yf.Ticker.side_effect = ValueError("unrelated failure")
+        with self.assertRaisesRegex(ValueError, "unrelated failure"):
+            _load_yahoo_info("AAPL")
+        self.yf.Ticker.side_effect = None
+        self.get_info.side_effect = ValueError("Invalid ISIN number: AAPL")
+        with self.assertRaisesRegex(ValueError, "Invalid ISIN"):
+            _load_yahoo_info("AAPL")
+        return
+
+    def test_classification_continues_after_rejected_option_identifier(self):
+        from test_ts_redis_ticker_1b1 import FakeRedis
+        from ts.reference.redis_ticker_repository import RedisTickerRepository
+        from ts.reference.ticker_universe import TickerUniverse
+        from ts.reference.ticker_universe_service import TickerUniverseService, ReferenceStatus
+
+        symbol = "AAL261231C13"
+        def construct(value):
+            if value == symbol:
+                raise ValueError(f"Invalid ISIN number: {symbol}")
+            result = Mock()
+            result.get_info.return_value = dict(example_info(), symbol=value)
+            return result
+
+        self.yf.Ticker.side_effect = construct
+        master = RedisTickerRepository(FakeRedis())
+        service = TickerUniverseService(master, YahooFinanceProvider(clock=lambda: NOW))
+        result = service.sync_security_master(TickerUniverse({"mine": [symbol, "AAPL"]}),
+                                              reference_limit=2)
+        self.assertEqual(result.reference_attempts, 2)
+        self.assertEqual(result.symbols_with_status(ReferenceStatus.NO_DATA), [symbol])
+        self.assertEqual(result.symbols_with_status(ReferenceStatus.RESOLVED), ["AAPL"])
+        self.assertIs(master.get(symbol).security_type, SecurityType.UNKNOWN)
+        self.assertIs(master.get("AAPL").security_type, SecurityType.STOCK)
+        return
+
     def test_yfinance_rate_limit_and_missing_errors(self):
         self.get_info.side_effect = self.yf.exceptions.YFRateLimitError("secret")
         with self.assertRaises(YahooRateLimitError) as caught:
